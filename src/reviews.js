@@ -10,6 +10,9 @@
        data-reviews-autoplay="6000" optional, ms between slides (absent/0 = off)
        data-reviews-loop="false"    optional, disable wrap-around (default: loop)
        data-reviews-pause-on-hover="false" optional (default: pause on hover)
+     Autoplay (WCAG 2.2.2) also pauses while focus is inside the root, stops for
+     good after a touch/pointer press inside it, and never starts when the user
+     prefers reduced motion.
      [data-reviews-slide]           one per testimonial (searched within root)
      [data-reviews-dots]            dots container (within root)
      [data-reviews-dot]             placeholder dot — first is used as template
@@ -57,6 +60,16 @@ export function setActive(slides, dots, index) {
   });
 }
 
+function prefersReducedMotion(doc) {
+  const win = doc && doc.defaultView;
+  if (!win || typeof win.matchMedia !== "function") return false;
+  try {
+    return win.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function readBool(root, attr, fallback) {
   if (!root.hasAttribute(attr)) return fallback;
   return root.getAttribute(attr) !== "false";
@@ -83,8 +96,14 @@ export function initReviews(root, { doc = document } = {}) {
   const next = () => go(index + 1);
   const prev = () => go(index - 1);
 
+  // Why autoplay is paused; it runs only when none applies.
+  const reducedMotion = prefersReducedMotion(doc);
+  let hovered = false;
+  let focused = false;
+  let touched = false;
+
   function start() {
-    if (timer || !(autoplayMs > 0) || slides.length < 2) return;
+    if (timer || reducedMotion || touched || !(autoplayMs > 0) || slides.length < 2) return;
     timer = setInterval(next, autoplayMs);
   }
   function stop() {
@@ -92,6 +111,10 @@ export function initReviews(root, { doc = document } = {}) {
       clearInterval(timer);
       timer = null;
     }
+  }
+  // Resume only if nothing (hover, focus, touch, reduced motion) holds it paused.
+  function resume() {
+    if (!hovered && !focused) start();
   }
 
   const container = root.querySelector("[data-reviews-dots]");
@@ -111,14 +134,23 @@ export function initReviews(root, { doc = document } = {}) {
   }
 
   if (pauseOnHover) {
-    root.addEventListener("mouseenter", stop);
-    root.addEventListener("mouseleave", start);
+    root.addEventListener("mouseenter", () => { hovered = true; stop(); });
+    root.addEventListener("mouseleave", () => { hovered = false; resume(); });
   }
+  root.addEventListener("focusin", () => { focused = true; stop(); });
+  root.addEventListener("focusout", (e) => {
+    if (e.relatedTarget && root.contains(e.relatedTarget)) return;
+    focused = false;
+    resume();
+  });
+  const onPress = () => { touched = true; stop(); };
+  root.addEventListener("touchstart", onPress, { passive: true });
+  root.addEventListener("pointerdown", onPress);
 
   go(0);
   start();
 
-  const controller = { root, go, next, prev, start, stop, get index() { return index; }, get count() { return slides.length; } };
+  const controller = { root, go, next, prev, start, stop, resume, get index() { return index; }, get count() { return slides.length; } };
   root.__reviews = controller;
   return controller;
 }
@@ -141,7 +173,7 @@ if (typeof window !== "undefined") {
     document.querySelectorAll("[data-reviews]").forEach((root) => {
       if (!root.__reviews) return;
       if (document.hidden) root.__reviews.stop();
-      else root.__reviews.start();
+      else root.__reviews.resume();
     });
   });
 }
