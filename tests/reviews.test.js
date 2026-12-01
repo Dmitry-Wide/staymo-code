@@ -156,6 +156,104 @@ describe("autoplay", () => {
   });
 });
 
+describe("autoplay pause (WCAG 2.2.2)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const setup = () => {
+    const root = fixture({ slides: 3, autoplay: 5000 });
+    return { root, c: initReviews(root) };
+  };
+  const focusEvt = (type, relatedTarget = null) =>
+    new FocusEvent(type, { bubbles: true, relatedTarget });
+
+  it("pauses on focusin and resumes when focus leaves the root", () => {
+    const { root, c } = setup();
+    const dot = root.querySelector("[data-reviews-dot]");
+    dot.dispatchEvent(focusEvt("focusin"));
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+    dot.dispatchEvent(focusEvt("focusout", document.body));
+    vi.advanceTimersByTime(5000);
+    expect(c.index).toBe(1);
+  });
+
+  it("stays paused when focus moves within the root", () => {
+    const { root, c } = setup();
+    const [a, b] = root.querySelectorAll("[data-reviews-dot]");
+    a.dispatchEvent(focusEvt("focusin"));
+    a.dispatchEvent(focusEvt("focusout", b));
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+  });
+
+  it("does not resume on focusout while the pointer is over the root", () => {
+    const { root, c } = setup();
+    root.dispatchEvent(new MouseEvent("mouseenter"));
+    root.querySelector("[data-reviews-dot]").dispatchEvent(focusEvt("focusin"));
+    root.querySelector("[data-reviews-dot]").dispatchEvent(focusEvt("focusout", null));
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+    root.dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(5000);
+    expect(c.index).toBe(1);
+  });
+
+  it("mouseleave does not resume while focus is inside", () => {
+    const { root, c } = setup();
+    root.dispatchEvent(new MouseEvent("mouseenter"));
+    root.querySelector("[data-reviews-dot]").dispatchEvent(focusEvt("focusin"));
+    root.dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+  });
+
+  it.each(["touchstart", "pointerdown"])("%s inside the root pauses for good", (type) => {
+    const { root, c } = setup();
+    root.querySelector("[data-reviews-slide]").dispatchEvent(new Event(type, { bubbles: true }));
+    root.dispatchEvent(new MouseEvent("mouseleave"));
+    c.resume();
+    c.start();
+    vi.advanceTimersByTime(20000);
+    expect(c.index).toBe(0);
+  });
+
+  it("prefers-reduced-motion: reduce disables autoplay", () => {
+    vi.stubGlobal("matchMedia", (q) => ({ matches: q.includes("reduce"), media: q }));
+    const { c } = setup();
+    c.resume();
+    vi.advanceTimersByTime(20000);
+    expect(c.index).toBe(0);
+  });
+
+  it("autoplays when matchMedia is absent", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    const { c } = setup();
+    vi.advanceTimersByTime(5000);
+    expect(c.index).toBe(1);
+  });
+
+  it("resume (used on visibilitychange) keeps focus pause", () => {
+    const { root, c } = setup();
+    root.querySelector("[data-reviews-dot]").dispatchEvent(focusEvt("focusin"));
+    c.stop(); // tab hidden
+    c.resume(); // tab visible
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+  });
+
+  it("visibilitychange resume does not restart after touch", async () => {
+    const { root, c } = setup();
+    root.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(15000);
+    expect(c.index).toBe(0);
+  });
+});
+
 describe("initAllReviews", () => {
   it("initialises every carousel on the page", () => {
     document.body.innerHTML = `
