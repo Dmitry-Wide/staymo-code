@@ -19,3 +19,12 @@ No local copy of the site is kept: modules are tested here with Vitest and check
    ```
 3. **Pin in Webflow.** Update the `<script>`/`<link>` tag (page or site custom code, or a Code component) to the new tag and hash. Done from `Dmitry-Wide/staymo-site`, not here. Never use `@latest`, and only jsDelivr — no githack or other CDN.
 4. **Verify.** In staymo-site: `python3 tools/verify.py drift` (no unpinned or SRI-less staymo-code tags). Which page loads which module at which tag: staymo-site `docs/INVENTORY.md` (`tools/inventory.py`).
+
+## Minified copies (`min/`)
+
+Static, committed `min/<name>@<tag>.min.js`: the source of `src/<name>` **as at `<tag>`** (what the site pins), minified with terser (pinned exactly in devDependencies; local names only, top-level names/exports untouched; single files, so no import rewriting — none of these modules imports another). They never change once committed, so SRI hashes stay valid (jsDelivr's on-the-fly `.min.js` is not SRI-safe).
+
+- Pins list: `scripts/pins.json`. Build: `npm run build:min` (reads git tags, so needs full history: `git fetch --tags`). `npm test` checks that `min/` equals a fresh build and every file parses (CI uses `fetch-depth: 0`).
+- `npm run test:min-specs` runs each pinned tag's own spec against its min file (manual, slow).
+- New pin → add `name@tag` to `scripts/pins.json`, `npm run build:min`, commit; then release as usual. Do not rebuild or delete old files.
+- URL: `https://cdn.jsdelivr.net/gh/Dmitry-Wide/staymo-code@vX.Y.Z/min/<name>@<tag>.min.js`
