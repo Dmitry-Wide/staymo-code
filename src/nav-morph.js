@@ -30,12 +30,24 @@
    they are read once per animation frame, so a switch is never seen as close + open.
    Re-measured while open on window resize and on any .hdr__mega / .hdr__nav size change
    (ResizeObserver: web fonts, images) and when document.fonts finishes loading.
+   Scroll close (moved here from header-address.js initNavScrollClose, which the site no
+   longer loads; rule: staymo-site site/components/header/panels-click.md): while a panel
+   is open, a page scroll of NAV_CLOSE_SCROLL px from where it opened closes it through
+   Webflow's own API, jQuery(dd).triggerHandler("w-close.w-dropdown"), so w--open and aria
+   stay Webflow's and the morph goes to "closed". A switch to another panel resets the
+   start point. A smooth-scroll glide (Lenis) still running when the panel opens moves the
+   start point along with it until scroll events pause NAV_SETTLE_GAP_MS (at most
+   NAV_SETTLE_MAX_MS), so only a scroll started after the open closes it. The passive
+   scroll listener exists only while a panel is open; no jQuery → no scroll close.
    ≤767px (the burger drawer's accordions): nothing — no element, no attributes, and
    anything set at desktop is removed when the viewport crosses the breakpoint (the
    inserted backdrop element stays; CSS hides it there). */
 
 export const MORPH_DESKTOP_QUERY = "(min-width: 768px)";
 export const MORPH_REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
+export const NAV_CLOSE_SCROLL = 8;
+export const NAV_SETTLE_GAP_MS = 100;
+export const NAV_SETTLE_MAX_MS = 1000;
 const OPEN = "w--open";
 const VARS = ["--morph-x", "--morph-y", "--morph-w", "--morph-h"];
 
@@ -82,6 +94,44 @@ export function initNavMorph(win = window, doc = document) {
   let active = false; // state attributes are on the nav (desktop)
   let pending = false;
   let backdrop = null;
+  let held = null; // { dd, y, at, last, settling } while a panel is open (scroll close)
+  let listening = false;
+
+  function onScroll() {
+    if (!held || !isDesktop()) return;
+    const y = win.scrollY || 0;
+    if (held.settling) {
+      const now = Date.now();
+      if (now - held.last < NAV_SETTLE_GAP_MS && now - held.at < NAV_SETTLE_MAX_MS) {
+        held.y = y;
+        held.last = now;
+        return;
+      }
+      held.settling = false;
+    }
+    if (Math.abs(y - held.y) < NAV_CLOSE_SCROLL) return;
+    const { dd } = held;
+    held = null;
+    const jq = win.jQuery;
+    if (typeof jq === "function") jq(dd).triggerHandler("w-close.w-dropdown");
+  }
+
+  function listen(on) {
+    if (on === listening) return;
+    listening = on;
+    if (on) win.addEventListener("scroll", onScroll, { passive: true });
+    else win.removeEventListener("scroll", onScroll, { passive: true });
+  }
+
+  function hold(i) {
+    if (i < 0 || typeof win.jQuery !== "function") {
+      held = null;
+      return listen(false);
+    }
+    const now = Date.now();
+    held = { dd: lists[i].parentElement, y: win.scrollY || 0, at: now, last: now, settling: true };
+    listen(true);
+  }
 
   const megaOf = (i) => childrenWith(lists[i], "hdr__mega")[0] || null;
 
@@ -118,6 +168,7 @@ export function initNavMorph(win = window, doc = document) {
   function reset() {
     active = false;
     current = -1;
+    hold(-1);
     nav.removeAttribute("data-morph");
     nav.removeAttribute("data-morph-dir");
     VARS.forEach((v) => nav.style.removeProperty(v));
@@ -159,6 +210,7 @@ export function initNavMorph(win = window, doc = document) {
     }
     measure();
     setSides();
+    hold(next);
   }
 
   function schedule() {
@@ -200,6 +252,7 @@ export function initNavMorph(win = window, doc = document) {
     sync: apply,
     disconnect() {
       observer.disconnect();
+      listen(false);
       if (ro) ro.disconnect();
       win.removeEventListener("resize", onResize, { passive: true });
       if (fonts && typeof fonts.removeEventListener === "function") fonts.removeEventListener("loadingdone", onResize);

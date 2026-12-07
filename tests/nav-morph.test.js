@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { initNavMorph, boxIn } from "../src/nav-morph.js";
 
 // Markup mirrors staging (staymo.webflow.io): three Webflow dropdowns and the Pricing
@@ -29,7 +29,7 @@ function fixture() {
   return { nav, lists };
 }
 
-function makeWin({ desktop = true, reduced = false } = {}) {
+function makeWin({ desktop = true, reduced = false, jq = false } = {}) {
   const frames = [];
   const listeners = {};
   const mqs = {};
@@ -40,7 +40,19 @@ function makeWin({ desktop = true, reduced = false } = {}) {
   media("(min-width: 768px)", desktop);
   media("(prefers-reduced-motion: reduce)", reduced);
   const ros = [];
+  const closed = [];
   return {
+    closed,
+    scrollY: 100,
+    // Webflow's w-close: removes w--open from the dropdown's toggle and list.
+    jQuery: jq
+      ? (dd) => ({
+          triggerHandler: (ev) => {
+            closed.push([[...dd.parentElement.querySelectorAll(":scope > .hdr__dd")].indexOf(dd), ev]);
+            dd.querySelectorAll(".w--open").forEach((el) => el.classList.remove("w--open"));
+          },
+        })
+      : undefined,
     frames,
     mqs,
     ros,
@@ -54,8 +66,8 @@ function makeWin({ desktop = true, reduced = false } = {}) {
       observe(el) { this.els.push(el); }
       disconnect() {}
     },
-    addEventListener: (n, f) => ((listeners[n] ||= []).push(f)),
-    removeEventListener: () => {},
+    addEventListener: (n, f) => (listeners[n] ||= new Set()).add(f),
+    removeEventListener: (n, f) => listeners[n] && listeners[n].delete(f),
   };
 }
 
@@ -262,5 +274,124 @@ describe("boxIn", () => {
   it("sums offsets up to the nav, ignoring transforms", () => {
     const mega = lists[2].firstElementChild;
     expect(boxIn(mega, nav)).toEqual({ x: 240, y: 50, w: 900, h: 300 });
+  });
+});
+
+describe("scroll close (desktop)", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => vi.useRealTimers());
+  const idle = () => vi.setSystemTime(Date.now() + 200); // past the settle window
+  const tick = (ms) => vi.setSystemTime(Date.now() + ms);
+  const scrollTo = (win, y) => {
+    win.scrollY = y;
+    [...(win.listeners.scroll || [])].forEach((f) => f());
+  };
+  const scrollers = (win) => win.listeners.scroll?.size || 0;
+
+  it("closes the open panel via Webflow after 8px from where it opened; the morph goes closed", async () => {
+    const win = makeWin({ jq: true });
+    initNavMorph(win, document);
+    expect(scrollers(win)).toBe(0);
+    open(lists[1]);
+    await frame(win);
+    expect(scrollers(win)).toBe(1);
+    idle();
+    scrollTo(win, 107);
+    expect(win.closed).toEqual([]);
+    scrollTo(win, 108);
+    expect(win.closed).toEqual([[1, "w-close.w-dropdown"]]);
+    expect(lists[1].classList.contains("w--open")).toBe(false);
+    await frame(win);
+    expect(st(nav).morph).toBe("closed");
+    expect(scrollers(win)).toBe(0);
+  });
+
+  it("scroll up counts too", async () => {
+    const win = makeWin({ jq: true });
+    win.scrollY = 300;
+    initNavMorph(win, document);
+    open(lists[0]);
+    await frame(win);
+    idle();
+    scrollTo(win, 293);
+    expect(win.closed).toEqual([]);
+    scrollTo(win, 292);
+    expect(win.closed).toEqual([[0, "w-close.w-dropdown"]]);
+  });
+
+  it("a switch to another panel resets the start point", async () => {
+    const win = makeWin({ jq: true });
+    initNavMorph(win, document);
+    open(lists[0]);
+    await frame(win);
+    idle();
+    scrollTo(win, 105);
+    close(lists[0]);
+    open(lists[2]);
+    await frame(win);
+    idle();
+    scrollTo(win, 112);
+    expect(win.closed).toEqual([]);
+    scrollTo(win, 113);
+    expect(win.closed).toEqual([[2, "w-close.w-dropdown"]]);
+  });
+
+  it("a smooth-scroll glide running at the open does not close it; a new scroll does", async () => {
+    const win = makeWin({ jq: true });
+    initNavMorph(win, document);
+    open(lists[0]);
+    await frame(win);
+    for (const y of [110, 118, 125, 131, 136, 140]) {
+      tick(16);
+      scrollTo(win, y);
+    }
+    expect(win.closed).toEqual([]);
+    tick(150);
+    scrollTo(win, 147);
+    expect(win.closed).toEqual([]);
+    scrollTo(win, 148);
+    expect(win.closed).toEqual([[0, "w-close.w-dropdown"]]);
+  });
+
+  it("a scroll that never pauses still closes after the settle cap", async () => {
+    const win = makeWin({ jq: true });
+    initNavMorph(win, document);
+    open(lists[0]);
+    await frame(win);
+    let y = 100;
+    for (let t = 0; t < 1100 && !win.closed.length; t += 50) {
+      tick(50);
+      scrollTo(win, (y += 5));
+    }
+    expect(win.closed).toEqual([[0, "w-close.w-dropdown"]]);
+  });
+
+  it("never at ≤767, and no listener without jQuery", async () => {
+    const phone = makeWin({ jq: true, desktop: false });
+    initNavMorph(phone, document);
+    open(lists[0]);
+    await frame(phone);
+    scrollTo(phone, 500);
+    expect(phone.closed).toEqual([]);
+    expect(scrollers(phone)).toBe(0);
+
+    ({ nav, lists } = fixture());
+    const noJq = makeWin();
+    initNavMorph(noJq, document);
+    open(lists[0]);
+    await frame(noJq);
+    expect(scrollers(noJq)).toBe(0);
+  });
+
+  it("crossing to phone while open drops the listener", async () => {
+    const win = makeWin({ jq: true });
+    initNavMorph(win, document);
+    open(lists[0]);
+    await frame(win);
+    expect(scrollers(win)).toBe(1);
+    win.mqs["(min-width: 768px)"].matches = false;
+    win.mqs["(min-width: 768px)"].fire();
+    await frame(win);
+    expect(scrollers(win)).toBe(0);
   });
 });
