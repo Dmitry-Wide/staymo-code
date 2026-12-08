@@ -397,88 +397,69 @@ describe("scroll close (desktop)", () => {
 });
 
 describe("divider snap", () => {
-  // Two dividers at fractional viewport x, as measured on staging.
+  // Dividers at fractional layout x, as on staging. getBoundingClientRect includes the
+  // list/mega transforms and the divider's own translateX.
   function withDividers(lefts, { listTx = 0, megaTx = 0 } = {}) {
     const mega = lists[1].firstElementChild;
+    const own = (d) => parseFloat((d.style.transform.match(/translateX\(([-\d.]+)px\)/) || [])[1]) || 0;
     const divs = lefts.map((left) => {
       const d = document.createElement("div");
       d.className = "hdr__mdiv";
-      // getBoundingClientRect includes the list/mega transforms (and its own dx).
-      d.getBoundingClientRect = () => ({ left: left + listTx + megaTx + (parseFloat((d.style.transform.match(/translateX\(([-\d.]+)px\)/) || [])[1]) || 0) });
+      d.getBoundingClientRect = () => ({ left: left + listTx + megaTx + own(d) });
       mega.appendChild(d);
       return d;
     });
     const tx = new Map([[lists[1], listTx], [mega, megaTx]]);
-    const gcs = (el) => ({
-      transform: tx.get(el) ? `matrix(1, 0, 0, 1, ${tx.get(el)}, 8)` : (el.style.transform ? `matrix(1, 0, 0, 1, ${parseFloat(el.style.transform.slice(11))}, 0)` : "none"),
-      translate: "none",
-    });
+    const gcs = (el) => ({ transform: tx.get(el) ? `matrix(1, 0, 0, 1, ${tx.get(el)}, 8)` : "none", translate: "none" });
     return { divs, gcs };
   }
-  const snapped = (d) => ({ w: d.style.width, t: d.style.transform });
-
-  it.each([
-    [1, "1px"],
-    [2, "1px"],
-    [2.625, "1.1429px"],
-    [3.5, "1.1429px"],
-    [1.5, "1.3333px"],
-  ])("DPR %s → width %s", async (dpr, w) => {
-    const { divs, gcs } = withDividers([364.594]);
+  const st2 = (d) => ({ t: d.style.transform, o: d.style.transformOrigin, w: d.style.width });
+  async function run(lefts, dpr, opts) {
+    const { divs, gcs } = withDividers(lefts, opts);
     const win = Object.assign(makeWin(), { devicePixelRatio: dpr, getComputedStyle: gcs });
     initNavMorph(win, document);
     open(lists[1]);
     await frame(win);
-    expect(divs[0].style.width).toBe(w);
+    return { divs, win };
+  }
+
+  it.each([1, 2])("DPR %s: nothing set (already crisp)", async (dpr) => {
+    const { divs } = await run([364.594, 601.203], dpr);
+    divs.forEach((d) => expect(st2(d)).toEqual({ t: "", o: "", w: "" }));
   });
 
-  it("moves each divider's left edge onto a device pixel, |dx| ≤ half a device px", async () => {
-    const dpr = 2.625;
-    const { divs, gcs } = withDividers([364.594, 601.203]);
-    const win = Object.assign(makeWin(), { devicePixelRatio: dpr, getComputedStyle: gcs });
-    initNavMorph(win, document);
-    open(lists[1]);
-    await frame(win);
-    [364.594, 601.203].forEach((left, k) => {
-      const dx = parseFloat(divs[k].style.transform.slice(11));
-      expect(Math.abs(dx)).toBeLessThanOrEqual(0.5 / dpr + 1e-4);
-      const dev = (left + dx) * dpr;
-      expect(Math.abs(dev - Math.round(dev))).toBeLessThan(1e-3);
+  it.each([2.625, 3.5, 1.5])("DPR %s: edge of the painted px P on a device pixel, round(dpr) device px wide", async (dpr) => {
+    const lefts = [364.594, 601.203];
+    const { divs } = await run(lefts, dpr);
+    divs.forEach((d, k) => {
+      const m = d.style.transform.match(/^translateX\(([-\d.]+)px\) scaleX\(([\d.]+)\)$/);
+      expect(m).not.toBe(null);
+      expect(d.style.transformOrigin).toBe("0 0");
+      const P = Math.round(lefts[k]);
+      const edge = (P + parseFloat(m[1])) * dpr;
+      expect(Math.abs(edge - Math.round(edge))).toBeLessThan(1e-4);
+      expect(parseFloat(m[2]) * dpr).toBeCloseTo(Math.round(dpr), 4);
+      expect(d.style.width).toBe("");
     });
   });
 
-  it("ignores the list's drop and the swap slide (final layout), and its own previous dx", async () => {
-    const plain = withDividers([364.594]);
-    const w1 = Object.assign(makeWin(), { devicePixelRatio: 3, getComputedStyle: plain.gcs });
-    initNavMorph(w1, document);
-    open(lists[1]);
-    await frame(w1);
-    const expected = snapped(plain.divs[0]);
-    expect(expected.t).toMatch(/^translateX\(/);
-
+  it("ignores the list's drop and the swap slide, and its own previous transform", async () => {
+    const { divs: plain } = await run([364.594], 3.5);
+    const expected = st2(plain[0]);
     ({ nav, lists } = fixture());
-    const moving = withDividers([364.594], { listTx: 3.3, megaTx: 24 });
-    const w2 = Object.assign(makeWin(), { devicePixelRatio: 3, getComputedStyle: moving.gcs });
-    initNavMorph(w2, document);
-    open(lists[1]);
-    await frame(w2);
-    expect(snapped(moving.divs[0])).toEqual(expected);
-    // re-measure with its own dx already applied: same result
-    w2.listeners.resize.forEach((f) => f());
-    await frame(w2);
-    expect(snapped(moving.divs[0])).toEqual(expected);
+    const { divs, win } = await run([364.594], 3.5, { listTx: 3.3, megaTx: 24 });
+    expect(st2(divs[0])).toEqual(expected);
+    win.listeners.resize.forEach((f) => f());
+    await frame(win);
+    expect(st2(divs[0])).toEqual(expected);
   });
 
-  it("no transform when already on a device pixel; cleared when crossing to phone", async () => {
-    const { divs, gcs } = withDividers([364.5]);
-    const win = Object.assign(makeWin(), { devicePixelRatio: 2, getComputedStyle: gcs });
-    initNavMorph(win, document);
-    open(lists[1]);
-    await frame(win);
-    expect(snapped(divs[0])).toEqual({ w: "1px", t: "" });
+  it("cleared when crossing to phone", async () => {
+    const { divs, win } = await run([364.594], 2.625);
+    expect(divs[0].style.transform).not.toBe("");
     win.mqs["(min-width: 768px)"].matches = false;
     win.mqs["(min-width: 768px)"].fire();
     await frame(win);
-    expect(snapped(divs[0])).toEqual({ w: "", t: "" });
+    expect(st2(divs[0])).toEqual({ t: "", o: "", w: "" });
   });
 });
