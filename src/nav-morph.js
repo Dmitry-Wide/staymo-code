@@ -39,14 +39,16 @@
    start point along with it until scroll events pause NAV_SETTLE_GAP_MS (at most
    NAV_SETTLE_MAX_MS), so only a scroll started after the open closes it. The passive
    scroll listener exists only while a panel is open; no jQuery → no scroll close.
-   Divider snap: the 1px column dividers (.hdr__mega > .hdr__mdiv) of the open panel sit at
-   fractional x, so at DPR 2.625–3.5 one renders darker/thicker than another. Whenever a
-   panel opens, swaps or is re-measured, each gets inline width = round(dpr)/dpr css px
-   (exactly 1px at DPR 1 and 2, never under 1 device px) and transform: translateX(dx)
-   moving its left edge onto a device pixel (|dx| ≤ 0.5 device px). x is the final
-   layout: the transforms of the divider, the mega and the list (drop, swap slide) are
-   taken out. Widths are set before measuring, so the box vars include them. Left in
-   place on close; cleared at ≤767.
+   Divider snap: the 1px column dividers (.hdr__mega > .hdr__mdiv) of the open panel must
+   look identical at any DPR. Chromium paints a 1-css-px box at a whole css px P (its
+   layout x rounded), so at DPR 2.625–3.5 the lines land on different device-pixel
+   phases and one looks darker/thicker. Whenever a panel opens, swaps or is re-measured,
+   each divider whose DPR is not a whole number gets inline transform-origin 0 0 and
+   transform: translateX(round(P·dpr)/dpr − P) scaleX(round(dpr)/dpr) — its left edge on
+   a device pixel, exactly round(dpr) device px wide. Width stays 1px, so layout and the
+   box vars do not move. P is read with the divider's own transform off and with the
+   list's and the mega's transforms (drop, swap slide) taken out. At DPR 1 and 2 nothing
+   is set (already crisp). Left in place on close; cleared at ≤767.
    ≤767px (the burger drawer's accordions): nothing — no element, no attributes, and
    anything set at desktop is removed when the viewport crosses the breakpoint (the
    inserted backdrop element stays; CSS hides it there). */
@@ -75,13 +77,17 @@ export function translateX(el, win = window) {
   return x;
 }
 
-/* Inline width and translateX that put a 1-css-px line on whole device pixels.
-   left = the line's untransformed viewport x. */
+/* Transform for a 1-css-px line whose untransformed viewport x is `left`: Chromium paints
+   it at P = round(left); move that edge onto a device pixel and scale it to round(dpr)
+   device px. "" when nothing is needed (whole-number DPR). */
 export function snapLine(left, dpr) {
   const d = dpr > 0 ? dpr : 1;
-  const w = Math.max(1, Math.round(d)) / d;
-  const dx = (Math.round(left * d) - left * d) / d;
-  return { w, dx: Math.abs(dx) < 1e-6 ? 0 : dx };
+  const n = Math.max(1, Math.round(d));
+  if (n === d) return "";
+  const P = Math.round(left);
+  const dx = Math.round(P * d) / d - P;
+  const r = (v) => Math.round(v * 1e6) / 1e6;
+  return `translateX(${r(dx)}px) scaleX(${r(n / d)})`;
 }
 
 const childrenWith = (el, cls) => Array.from(el.children).filter((c) => c.classList.contains(cls));
@@ -180,7 +186,6 @@ export function initNavMorph(win = window, doc = document) {
   }
 
   const divsOf = (mega) => childrenWith(mega, "hdr__mdiv");
-  const round4 = (n) => Math.round(n * 1e4) / 1e4;
 
   function snapDividers(i) {
     const mega = megaOf(i);
@@ -188,14 +193,13 @@ export function initNavMorph(win = window, doc = document) {
     const divs = divsOf(mega);
     if (!divs.length) return;
     const dpr = win.devicePixelRatio || 1;
-    const { w } = snapLine(0, dpr);
-    divs.forEach((d) => (d.style.width = `${round4(w)}px`));
     // Transforms of the list and the mega shift every divider alike: take them out once.
     const shift = translateX(lists[i], win) + translateX(mega, win);
     divs.forEach((d) => {
-      const left = d.getBoundingClientRect().left - translateX(d, win) - shift;
-      const { dx } = snapLine(left, dpr);
-      d.style.transform = dx ? `translateX(${round4(dx)}px)` : "";
+      d.style.transform = "";
+      const t = snapLine(d.getBoundingClientRect().left - shift, dpr);
+      d.style.transformOrigin = t ? "0 0" : "";
+      d.style.transform = t;
     });
   }
 
@@ -229,7 +233,7 @@ export function initNavMorph(win = window, doc = document) {
     lists.forEach((l) => l.removeAttribute("data-morph-side"));
     lists.forEach((_, i) => {
       const m = megaOf(i);
-      if (m) divsOf(m).forEach((d) => (d.style.width = d.style.transform = ""));
+      if (m) divsOf(m).forEach((d) => (d.style.transform = d.style.transformOrigin = ""));
     });
   }
 
