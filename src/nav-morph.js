@@ -39,6 +39,14 @@
    start point along with it until scroll events pause NAV_SETTLE_GAP_MS (at most
    NAV_SETTLE_MAX_MS), so only a scroll started after the open closes it. The passive
    scroll listener exists only while a panel is open; no jQuery → no scroll close.
+   Divider snap: the 1px column dividers (.hdr__mega > .hdr__mdiv) of the open panel sit at
+   fractional x, so at DPR 2.625–3.5 one renders darker/thicker than another. Whenever a
+   panel opens, swaps or is re-measured, each gets inline width = round(dpr)/dpr css px
+   (exactly 1px at DPR 1 and 2, never under 1 device px) and transform: translateX(dx)
+   moving its left edge onto a device pixel (|dx| ≤ 0.5 device px). x is the final
+   layout: the transforms of the divider, the mega and the list (drop, swap slide) are
+   taken out. Widths are set before measuring, so the box vars include them. Left in
+   place on close; cleared at ≤767.
    ≤767px (the burger drawer's accordions): nothing — no element, no attributes, and
    anything set at desktop is removed when the viewport crosses the breakpoint (the
    inserted backdrop element stays; CSS hides it there). */
@@ -50,6 +58,31 @@ export const NAV_SETTLE_GAP_MS = 100;
 export const NAV_SETTLE_MAX_MS = 1000;
 const OPEN = "w--open";
 const VARS = ["--morph-x", "--morph-y", "--morph-w", "--morph-h"];
+
+/* Horizontal translation of el's own transform + translate (computed, so mid-transition
+   values count). Translations only: the header never scales or rotates these. */
+export function translateX(el, win = window) {
+  if (typeof win.getComputedStyle !== "function") return 0;
+  const cs = win.getComputedStyle(el);
+  let x = 0;
+  const t = cs.transform;
+  if (t && t !== "none") {
+    const n = t.slice(t.indexOf("(") + 1, -1).split(",").map(parseFloat);
+    x += (t.startsWith("matrix3d") ? n[12] : n[4]) || 0;
+  }
+  const tr = cs.translate;
+  if (tr && tr !== "none") x += parseFloat(tr) || 0;
+  return x;
+}
+
+/* Inline width and translateX that put a 1-css-px line on whole device pixels.
+   left = the line's untransformed viewport x. */
+export function snapLine(left, dpr) {
+  const d = dpr > 0 ? dpr : 1;
+  const w = Math.max(1, Math.round(d)) / d;
+  const dx = (Math.round(left * d) - left * d) / d;
+  return { w, dx: Math.abs(dx) < 1e-6 ? 0 : dx };
+}
 
 const childrenWith = (el, cls) => Array.from(el.children).filter((c) => c.classList.contains(cls));
 
@@ -146,10 +179,31 @@ export function initNavMorph(win = window, doc = document) {
     }
   }
 
+  const divsOf = (mega) => childrenWith(mega, "hdr__mdiv");
+  const round4 = (n) => Math.round(n * 1e4) / 1e4;
+
+  function snapDividers(i) {
+    const mega = megaOf(i);
+    if (!mega) return;
+    const divs = divsOf(mega);
+    if (!divs.length) return;
+    const dpr = win.devicePixelRatio || 1;
+    const { w } = snapLine(0, dpr);
+    divs.forEach((d) => (d.style.width = `${round4(w)}px`));
+    // Transforms of the list and the mega shift every divider alike: take them out once.
+    const shift = translateX(lists[i], win) + translateX(mega, win);
+    divs.forEach((d) => {
+      const left = d.getBoundingClientRect().left - translateX(d, win) - shift;
+      const { dx } = snapLine(left, dpr);
+      d.style.transform = dx ? `translateX(${round4(dx)}px)` : "";
+    });
+  }
+
   function measure() {
     if (current < 0) return;
     const mega = megaOf(current);
     if (!mega) return;
+    snapDividers(current);
     const b = boxIn(mega, nav);
     const s = nav.style;
     s.setProperty("--morph-x", `${b.x}px`);
@@ -173,6 +227,10 @@ export function initNavMorph(win = window, doc = document) {
     nav.removeAttribute("data-morph-dir");
     VARS.forEach((v) => nav.style.removeProperty(v));
     lists.forEach((l) => l.removeAttribute("data-morph-side"));
+    lists.forEach((_, i) => {
+      const m = megaOf(i);
+      if (m) divsOf(m).forEach((d) => (d.style.width = d.style.transform = ""));
+    });
   }
 
   /* Which list is open now. Mid-switch both may carry w--open: prefer the one that
