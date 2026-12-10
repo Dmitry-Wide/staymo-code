@@ -383,7 +383,7 @@ describe("data-pill-ease", () => {
     expect(box(track).x).toBeCloseTo(6 + 168 * 0.25);
   });
 
-  it("stretch within a row ignores it; across rows the tween uses it", async () => {
+  it("stretch within a row ignores it (across rows: see the rows tests)", async () => {
     const { track, opts } = pricing({ style: "stretch", extra: 'data-pill-ease="0,0,1,1"' });
     initPill(document, win);
     press(opts, 2);
