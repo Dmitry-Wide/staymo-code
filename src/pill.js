@@ -51,12 +51,13 @@
 
    Mask (only with data-pill-mask; without it nothing below exists):
      <span data-pill-mask-layer aria-hidden="true" inert> inserted right after
-     the indicator (so the first two children are the module's; :last-child
-     rules on options are untouched): inline display:block; position:absolute;
+     the indicator (so the first two children are the module's: :last-child
+     rules on options are untouched, but :nth-child and span :first-of-type
+     counts shift by one more than without the mask): inline display:block; position:absolute;
      top:0; left:0; z-index:2; pointer-events:none; width/height = the track's
      scroll size (a sideways-scrolling row of pills is covered), and
-     clip-path: inset(… round <the pill's border-radius; % of the pill's box
-     turned into px>) = the pill's box on screen, updated every frame with it
+     clip-path: inset(… round <the pill's border-radius; a single % value is
+     turned into px of the pill's box, mixed per-corner values use the first>) = the pill's box on screen, updated every frame with it
      (at rest: the active option). It holds a copy of each option (deep clone;
      removed: id, name, form, for, tabindex, accesskey, autofocus, role,
      aria-*, data-*, on*; classes .is-active and .w--current dropped; a copied
@@ -237,6 +238,8 @@ function setup(track, win, doc) {
       layer.appendChild(wrap);
     }
     if (!layer.parentNode) track.insertBefore(layer, ind.nextSibling);
+    // Measure without the layer's own size, or the track could never shrink.
+    layer.style.width = layer.style.height = "0px";
     mask.w = track.scrollWidth || track.clientWidth || tr.width - track.clientLeft * 2;
     mask.h = track.scrollHeight || track.clientHeight || tr.height - track.clientTop * 2;
     layer.style.width = `${mask.w}px`;
@@ -256,7 +259,8 @@ function setup(track, win, doc) {
     const r = Math.max(0, mask.w - (b.x + b.w));
     const bt = Math.max(0, mask.h - (b.y + b.h));
     // In clip-path a % radius would be of the whole layer: make it the pill's.
-    const rad = /%/.test(mask.radius) ? `${(parseFloat(mask.radius) / 100) * Math.min(b.w, b.h)}px` : mask.radius;
+    const p = parseFloat(mask.radius) / 100;
+    const rad = /%/.test(mask.radius) ? `${p * b.w}px / ${p * b.h}px` : mask.radius; // like CSS: % of width / height
     st.clipPath = `inset(${b.y}px ${r}px ${bt}px ${b.x}px round ${rad})`;
   }
 

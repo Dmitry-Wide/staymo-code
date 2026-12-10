@@ -533,6 +533,18 @@ describe("data-pill-mask", () => {
     expect(l.style.clipPath).toBe("inset(6px 154px 6px 174px round 999px)");
   });
 
+  it("measures the scroll size without the layer, so the track can shrink", () => {
+    const { track, opts } = masked();
+    let content = 408;
+    // like a browser: an explicitly sized layer counts in the scroll size
+    def(track, "scrollWidth", () => Math.max(content, parseFloat(layer(track)?.style.width) || 0));
+    initPill(document, win);
+    expect(layer(track).style.width).toBe("408px");
+    content = 260; // the row got narrower
+    win.resize();
+    expect(layer(track).style.width).toBe("260px");
+  });
+
   it("options added or removed later rebuild the copies", async () => {
     const { track } = masked();
     initPill(document, win);
@@ -575,7 +587,7 @@ describe("data-pill-mask", () => {
     const { track } = masked({ active: 1 });
     win.getComputedStyle = () => ({ borderRadius: "50%" });
     initPill(document, win);
-    expect(layer(track).style.clipPath).toBe("inset(6px 90px 6px 90px round 20px)");
+    expect(layer(track).style.clipPath).toBe("inset(6px 90px 6px 90px round 40px / 20px)");
   });
 
   it("the layer is not an option and does not trigger moves", async () => {
