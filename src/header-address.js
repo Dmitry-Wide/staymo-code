@@ -28,6 +28,8 @@
    A valid address goes to /start-hosting?address=…&postal-code=…&sourcepath=<page title>
    — the same shape as the hero form (no beds: /start-hosting asks on step 0), plus
    ad params. sessionStorage "staymo_address" keeps it for the prefill and the ×.
+   Editing a prefilled (stored or geo) field drops its postcode and pick flag at
+   once, so an edit made before Maps loads never goes out with the old postcode.
    No-op on pages without the root, and when the root is not rendered
    (display:none from a Designer variant, e.g. /dubai): no mode, no listeners, no prefill.
    Nav panels (initNavScrollClose, site-wide, independent of the address root): at
@@ -485,6 +487,13 @@ export function initHeaderAddress(win = window, doc = document) {
 
   input.addEventListener("input", () => {
     if (menuOpen) closeMenu();
+    // An edit of our own fill (stored or geo) drops its pick flag and postcode
+    // here: autocomplete.js does that too, but only once Maps has loaded.
+    if (fill && input.value !== fill.value) {
+      fill = null;
+      delete input.dataset.placeSelected;
+      if (postalInput) postalInput.value = "";
+    }
   });
 
   input.addEventListener("keydown", (e) => {

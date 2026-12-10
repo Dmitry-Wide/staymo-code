@@ -696,6 +696,38 @@ describe("initHeaderAddress", () => {
       expect(win.dataLayer.find((e) => e.event === "header_address_submit").method).toBe("stored");
     });
 
+    it("an edit of the prefill before Maps loads drops the old postcode", async () => {
+      const s = memStore({ staymo_address: JSON.stringify({ address: "1 Rose St", postal: "SW1V 1AA", beds: "3", ts: Date.now() - 1000 }) });
+      setup({ storage: s });
+      input.value = "22 Baker St";
+      input.dispatchEvent(new Event("input", { bubbles: true })); // no autocomplete.js listener yet
+      expect(input.dataset.placeSelected).toBeUndefined();
+      expect(postal.value).toBe("");
+      // like isRealAddress: typed text resolves to its own postcode
+      win.staymoValidateAddress = vi.fn(async () => {
+        postal.value = "NW1 6XE";
+        return true;
+      });
+      $("#go").click();
+      await vi.advanceTimersByTimeAsync(0);
+      const url = assign.mock.calls[0][0];
+      expect(url).toContain("address=22+Baker+St");
+      expect(url).toContain("postal-code=NW1+6XE");
+      expect(url).not.toContain("SW1V");
+      const stored = JSON.parse(store.data.staymo_address);
+      expect(stored).toMatchObject({ address: "22 Baker St", postal: "NW1 6XE" });
+      expect(stored.beds).toBeUndefined(); // the old postcode's beds don't carry over
+      expect(win.dataLayer.find((e) => e.event === "header_address_submit").method).toBe("typed");
+    });
+
+    it("typing that leaves the prefill unchanged keeps it", () => {
+      const s = memStore({ staymo_address: JSON.stringify({ address: "1 Rose St", postal: "SW1V 1AA", ts: Date.now() - 1000 }) });
+      setup({ storage: s });
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(input.dataset.placeSelected).toBe("1");
+      expect(postal.value).toBe("SW1V 1AA");
+    });
+
     it("ignores a stale entry", () => {
       const s = memStore({ staymo_address: JSON.stringify({ address: "a", postal: "b", ts: Date.now() - 31 * 60 * 1000 }) });
       setup({ storage: s });
