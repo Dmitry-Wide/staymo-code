@@ -402,6 +402,208 @@ describe("data-pill-ease", () => {
   });
 });
 
+describe("data-pill-mask", () => {
+  // /pricing track: padding box 260×52 (262×54 minus the 1px border).
+  function masked(opts = {}) {
+    const r = pricing({ ...opts, extra: `data-pill-mask ${opts.extra || ""}` });
+    def(r.track, "clientWidth", () => 260);
+    def(r.track, "clientHeight", () => 52);
+    win.getComputedStyle = (el) => ({ borderRadius: el.hasAttribute("data-pill-ind") ? "999px" : "0px" });
+    return r;
+  }
+  const layer = (track) => track.querySelector("[data-pill-mask-layer]");
+
+  it("absent → no layer, nothing else changes", () => {
+    const { track } = pricing();
+    initPill(document, win);
+    expect(layer(track)).toBe(null);
+    expect(track.children.length).toBe(4); // indicator + 3 options
+  });
+
+  it("builds an inert, hidden, unclickable layer of stripped copies over the options", () => {
+    document.body.innerHTML = "";
+    const { track, opts } = masked({ active: 1 });
+    opts[1].id = "opt1";
+    opts[1].setAttribute("data-tabs-tab", "");
+    opts[1].setAttribute("tabindex", "0");
+    opts[1].innerHTML = `<span class="lbl" data-x="1">Opt 1</span><small>2 lines</small>`;
+    initPill(document, win);
+    const l = layer(track);
+    expect(l.getAttribute("aria-hidden")).toBe("true");
+    expect(l.hasAttribute("inert")).toBe(true);
+    expect(l.style.pointerEvents).toBe("none");
+    expect(l.style.position).toBe("absolute");
+    expect(l.style.zIndex).toBe("2");
+    const wraps = [...l.children];
+    expect(wraps.length).toBe(3);
+    wraps.forEach((w, i) => {
+      expect(w.style.left).toBe(`${6 + i * 84}px`);
+      expect(w.style.top).toBe("6px");
+      expect(w.style.width).toBe("80px");
+      expect(w.style.height).toBe("40px");
+    });
+    const copy = wraps[1].firstElementChild;
+    expect(copy.textContent).toBe("Opt 12 lines");
+    expect(copy.className).toBe(""); // no class on the source → none
+    expect(copy.hasAttribute("id")).toBe(false);
+    expect(copy.hasAttribute("aria-pressed")).toBe(false);
+    expect(copy.hasAttribute("data-tabs-tab")).toBe(false);
+    expect(copy.hasAttribute("tabindex")).toBe(false);
+    expect(copy.querySelector(".lbl").hasAttribute("data-x")).toBe(false);
+    expect(copy.style.width).toBe("100%");
+    // the copies are not options: nothing else finds them
+    expect(document.querySelectorAll("[data-tabs-tab], #opt1, [aria-pressed]").length).toBe(3); // the 3 originals only
+  });
+
+  it("copies keep classes but drop .is-active", () => {
+    const { track } = masked({ active: 2, marker: "class" });
+    initPill(document, win);
+    const copies = [...layer(track).children].map((w) => w.firstElementChild);
+    expect(copies.map((c) => c.className)).toEqual(["opt", "opt", "opt"]);
+  });
+
+  it("at rest the clip is the active option's box, rounded like the pill", () => {
+    const { track } = masked({ active: 1 });
+    initPill(document, win);
+    // box {x:90, y:6, w:80, h:40}; right = 260-170, bottom = 52-46
+    expect(layer(track).style.clipPath).toBe("inset(6px 90px 6px 90px round 999px)");
+  });
+
+  it("follows the pill every frame and ends on the target", async () => {
+    const { track, opts } = masked();
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 100);
+    const b = box(track);
+    const m = /inset\(([\d.e-]+)px ([\d.e-]+)px ([\d.e-]+)px ([\d.e-]+)px round 999px\)/.exec(layer(track).style.clipPath);
+    expect(+m[4]).toBeCloseTo(b.x);
+    expect(+m[2]).toBeCloseTo(260 - (b.x + b.w));
+    expect(+m[1]).toBeCloseTo(b.y);
+    win.tick(1000 + 400);
+    expect(layer(track).style.clipPath).toBe("inset(6px 6px 6px 174px round 999px)");
+  });
+
+  it("reduced motion: jumps, clip still right", async () => {
+    win = makeWin({ reduced: true });
+    const { track, opts } = masked();
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    expect(win.pending()).toBe(0);
+    expect(layer(track).style.clipPath).toBe("inset(6px 6px 6px 174px round 999px)");
+  });
+
+  it("no active option → nothing shows", () => {
+    const { track } = masked({ active: -1 });
+    initPill(document, win);
+    expect(layer(track).style.clipPath).toBe("inset(0 0 100% 0)");
+  });
+
+  it("re-places the copies on resize (e.g. 2×2 on phones)", () => {
+    const { track, opts } = masked();
+    initPill(document, win);
+    rect(opts[2], [100 + 1 + 6, 50 + 1 + 6 + 44, 80, 40]); // wrapped to a second row
+    win.resize();
+    const w = layer(track).children[2];
+    expect(w.style.left).toBe("6px");
+    expect(w.style.top).toBe("50px");
+    expect(layer(track).children.length).toBe(3);
+  });
+
+  it("the layer sits right after the indicator: :last-child stays on the last option", () => {
+    const { track, opts } = masked();
+    initPill(document, win);
+    expect(track.children[0].hasAttribute("data-pill-ind")).toBe(true);
+    expect(track.children[1].hasAttribute("data-pill-mask-layer")).toBe(true);
+    expect(track.lastElementChild).toBe(opts[2]);
+    expect(layer(track).tagName).toBe("SPAN");
+  });
+
+  it("covers a sideways-scrolling track (scroll size, not the visible width)", () => {
+    const { track, opts } = masked({ active: 2 });
+    def(track, "scrollWidth", () => 408);
+    def(track, "scrollLeft", () => 146);
+    // scrolled 146px: the third option is at 6+168-146 on screen
+    opts.forEach((b, i) => rect(b, [100 + 1 + 6 + i * 84 - 146, 57, 80, 40]));
+    initPill(document, win);
+    const l = layer(track);
+    expect(l.style.width).toBe("408px");
+    expect(l.children[2].style.left).toBe("174px");
+    expect(l.style.clipPath).toBe("inset(6px 154px 6px 174px round 999px)");
+  });
+
+  it("measures the scroll size without the layer, so the track can shrink", () => {
+    const { track, opts } = masked();
+    let content = 408;
+    // like a browser: an explicitly sized layer counts in the scroll size
+    def(track, "scrollWidth", () => Math.max(content, parseFloat(layer(track)?.style.width) || 0));
+    initPill(document, win);
+    expect(layer(track).style.width).toBe("408px");
+    content = 260; // the row got narrower
+    win.resize();
+    expect(layer(track).style.width).toBe("260px");
+  });
+
+  it("options added or removed later rebuild the copies", async () => {
+    const { track } = masked();
+    initPill(document, win);
+    const b = document.createElement("button");
+    b.textContent = "Opt 3";
+    b.setAttribute("aria-pressed", "false");
+    rect(b, [100 + 1 + 6 + 3 * 84, 57, 80, 40]);
+    track.appendChild(b);
+    await flush();
+    expect(layer(track).children.length).toBe(4);
+    expect(layer(track).children[3].style.left).toBe(`${6 + 3 * 84}px`);
+    b.remove();
+    await flush();
+    expect(layer(track).children.length).toBe(3);
+  });
+
+  it("copies are never a form's submit button, and keep what draws the label", () => {
+    document.body.innerHTML = `<form><input name="q"><div data-pill data-pill-mask>
+      <button type="button" aria-pressed="true" class="opt w--current" data-x onclick="x()"><svg viewBox="0 0 8 8"><path d="M0 0h8"></path></svg><span hidden>sr</span>A</button>
+      <button aria-pressed="false" class="opt">B</button></div></form>`;
+    const track = document.querySelector("[data-pill]");
+    rect(track, [0, 0, 200, 50]);
+    track.querySelectorAll("button").forEach((b, i) => rect(b, [5 + i * 95, 5, 90, 40]));
+    initPill(document, win);
+    const copies = [...layer(track).querySelectorAll("button")];
+    expect(copies.map((c) => c.getAttribute("type"))).toEqual(["button", "button"]);
+    expect(copies[0].className).toBe("opt");
+    expect(copies[0].hasAttribute("onclick")).toBe(false);
+    expect(copies[0].hasAttribute("data-x")).toBe(false);
+    expect(copies[0].querySelector("svg").getAttribute("viewBox")).toBe("0 0 8 8");
+    expect(copies[0].querySelector("path").getAttribute("d")).toBe("M0 0h8");
+    expect(copies[0].querySelector("span").hasAttribute("hidden")).toBe(true);
+    // the form's default button is still the original
+    expect(document.querySelector("form").querySelector('button:not([type="button"])')).toBe(
+      track.querySelectorAll(":scope > button")[1]
+    );
+  });
+
+  it("a % pill radius becomes px of the pill's box", () => {
+    const { track } = masked({ active: 1 });
+    win.getComputedStyle = () => ({ borderRadius: "50%" });
+    initPill(document, win);
+    expect(layer(track).style.clipPath).toBe("inset(6px 90px 6px 90px round 40px / 20px)");
+  });
+
+  it("the layer is not an option and does not trigger moves", async () => {
+    const { track, opts } = masked();
+    initPill(document, win);
+    win.resize(); // rebuilds copies (childList mutations)
+    await flush();
+    expect(win.pending()).toBe(0);
+    expect(box(track).x).toBe(6);
+    press(opts, 1);
+    await flush();
+    win.tick(1000 + 400);
+    expect(box(track).x).toBe(90);
+  });
+});
+
 describe("curves", () => {
   it("stretch: edges at k=0 and k=1, width never negative", () => {
     const a = { x: 0, y: 0, w: 80, h: 40 };

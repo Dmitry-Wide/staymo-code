@@ -13,7 +13,9 @@
                                      data-pill-ease=".4,0,.2,1" = the default
                                      tween's curve, four numbers as in CSS
                                      cubic-bezier() (x1, x2 within 0…1);
-                                     missing or invalid → .22,1,.36,1
+                                     missing or invalid → .22,1,.36,1;
+                                     data-pill-mask = opt-in "white exactly
+                                     under the pill" labels (see Mask)
        button ×N                     options: the track's element children that
                                      are buttons — or, when any is present,
        [data-pill-item] ×N           the [data-pill-item] elements inside it
@@ -46,6 +48,32 @@
      Placed without motion: the first placement, size changes
      (ResizeObserver; during a move they retarget it instead), fonts loaded,
      and everything under prefers-reduced-motion: reduce (followed live).
+
+   Mask (only with data-pill-mask; without it nothing below exists):
+     <span data-pill-mask-layer aria-hidden="true" inert> inserted right after
+     the indicator (so the first two children are the module's: :last-child
+     rules on options are untouched, but :nth-child and span :first-of-type
+     counts shift by one more than without the mask): inline display:block; position:absolute;
+     top:0; left:0; z-index:2; pointer-events:none; width/height = the track's
+     scroll size (a sideways-scrolling row of pills is covered), and
+     clip-path: inset(… round <the pill's border-radius; a single % value is
+     turned into px of the pill's box, mixed per-corner values use the first>) = the pill's box on screen, updated every frame with it
+     (at rest: the active option). It holds a copy of each option (deep clone;
+     removed: id, name, form, for, tabindex, accesskey, autofocus, role,
+     aria-*, data-*, on*; classes .is-active and .w--current dropped; a copied
+     <button> gets type="button" so it is never a form's default button), each
+     in a wrapper placed exactly over its original (same border box: 2×2 rows
+     and two-line labels wrap the same way). The copies are rebuilt on resize,
+     when fonts load, and on every change of the options (active marker,
+     options added or removed — the pill's own layer changes are ignored), so
+     a transform on the track (e.g. an entrance scale) settles at the next
+     change. So the labels' copies show only inside the pill and their edge
+     moves with it. Colour is page CSS, e.g.
+       [data-pill-mask-layer] * { color: #fff; background: transparent;
+                                  border-color: transparent; box-shadow: none; }
+     (a selector on the copies themselves: an option class that sets its own
+     colour would beat a colour merely inherited from the layer). Text changes
+     inside an option are not followed.
 
    Required CSS (Webflow side; class names are examples):
      [data-pill-ready] { position: relative; }        the pill's containing block
@@ -165,11 +193,83 @@ function setup(track, win, doc) {
   let cur = null; // box on screen
   let anim = null; // { from, to, start, dur, tween, frame }
 
+  // --- Mask: white copies of the labels, clipped to the pill's box ---
+  let mask = null; // { layer, w, h, radius }
+  if (track.hasAttribute("data-pill-mask")) {
+    const layer = doc.createElement("span");
+    layer.setAttribute("data-pill-mask-layer", "");
+    layer.setAttribute("aria-hidden", "true");
+    layer.setAttribute("inert", "");
+    Object.assign(layer.style, { display: "block", position: "absolute", top: "0", left: "0", zIndex: "2", pointerEvents: "none" });
+    mask = { layer, w: 0, h: 0, radius: "0px" };
+  }
+
+  const DROP = /^(id|name|form|for|tabindex|accesskey|autofocus|role|aria-.*|data-.*|on.*)$/i;
+  const strip = (el) => {
+    [...el.attributes].forEach((a) => DROP.test(a.name) && el.removeAttribute(a.name));
+    el.classList?.remove("is-active", "w--current");
+    if (el.tagName === "BUTTON") el.setAttribute("type", "button");
+    [...el.children].forEach(strip);
+  };
+
+  // (Re)build the copies over the options' current boxes; also refreshes the
+  // layer size and the pill's radius used by the clip.
+  function layoutMask() {
+    if (!mask) return;
+    const tr = track.getBoundingClientRect();
+    if (!tr.width && !tr.height) return;
+    const { layer } = mask;
+    layer.textContent = "";
+    for (const el of options(track)) {
+      const r = el.getBoundingClientRect();
+      const wrap = doc.createElement("div");
+      Object.assign(wrap.style, {
+        position: "absolute",
+        left: `${r.left - tr.left - track.clientLeft + track.scrollLeft}px`,
+        top: `${r.top - tr.top - track.clientTop + track.scrollTop}px`,
+        width: `${r.width}px`,
+        height: `${r.height}px`,
+      });
+      const copy = el.cloneNode(true);
+      strip(copy); // no ids, ARIA, data-*, handlers or active-option styles
+      // Same border box as the original, whatever its CSS sizing.
+      Object.assign(copy.style, { width: "100%", height: "100%", margin: "0", boxSizing: "border-box" });
+      wrap.appendChild(copy);
+      layer.appendChild(wrap);
+    }
+    if (!layer.parentNode) track.insertBefore(layer, ind.nextSibling);
+    // Measure without the layer's own size, or the track could never shrink.
+    layer.style.width = layer.style.height = "0px";
+    mask.w = track.scrollWidth || track.clientWidth || tr.width - track.clientLeft * 2;
+    mask.h = track.scrollHeight || track.clientHeight || tr.height - track.clientTop * 2;
+    layer.style.width = `${mask.w}px`;
+    layer.style.height = `${mask.h}px`;
+    const cs = typeof win.getComputedStyle === "function" ? win.getComputedStyle(ind) : null;
+    mask.radius = (cs && cs.borderRadius) || "0px";
+    clip(cur);
+  }
+
+  function clip(b) {
+    if (!mask) return;
+    const st = mask.layer.style;
+    if (!b || !b.w || !b.h) {
+      st.clipPath = "inset(0 0 100% 0)";
+      return;
+    }
+    const r = Math.max(0, mask.w - (b.x + b.w));
+    const bt = Math.max(0, mask.h - (b.y + b.h));
+    // In clip-path a % radius would be of the whole layer: make it the pill's.
+    const p = parseFloat(mask.radius) / 100;
+    const rad = /%/.test(mask.radius) ? `${p * b.w}px / ${p * b.h}px` : mask.radius; // like CSS: % of width / height
+    st.clipPath = `inset(${b.y}px ${r}px ${bt}px ${b.x}px round ${rad})`;
+  }
+
   function render(b) {
     cur = b;
     ind.style.transform = `translate(${b.x}px, ${b.y}px)`;
     ind.style.width = `${b.w}px`;
     ind.style.height = `${b.h}px`;
+    clip(b);
   }
 
   // Active option's border box in the track's padding-box coordinates.
@@ -215,6 +315,7 @@ function setup(track, win, doc) {
       stop();
       cur = null;
       ind.style.width = ind.style.height = "0px";
+      clip(null);
       return;
     }
     if (anim) {
@@ -239,9 +340,26 @@ function setup(track, win, doc) {
     anim.frame = win.requestAnimationFrame(frame);
   }
 
+  let ro = null;
   const MO = win.MutationObserver || (typeof MutationObserver === "function" ? MutationObserver : null);
   if (MO) {
-    new MO(() => update(true)).observe(track, {
+    new MO((records) => {
+      // Option changes (active marker, options added/removed) rebuild the
+      // copies; the module's own layer and indicator changes do not.
+      if (mask) {
+        const own = (n) => n === mask.layer || n === ind || mask.layer.contains(n);
+        const relevant = records.some(
+          (r) =>
+            !own(r.target) &&
+            (r.type !== "childList" || [...r.addedNodes, ...r.removedNodes].some((n) => !own(n)))
+        );
+        if (relevant) {
+          layoutMask();
+          if (ro) options(track).forEach((el) => ro.observe(el)); // new options too
+        }
+      }
+      update(true);
+    }).observe(track, {
       subtree: true,
       childList: true,
       attributes: true,
@@ -250,12 +368,18 @@ function setup(track, win, doc) {
   }
 
   if (typeof win.ResizeObserver === "function") {
-    const ro = new win.ResizeObserver(() => update(false));
+    ro = new win.ResizeObserver(() => {
+      layoutMask();
+      update(false);
+    });
     ro.observe(track);
     options(track).forEach((el) => ro.observe(el));
   }
 
-  doc.fonts?.ready?.then?.(() => update(false));
+  doc.fonts?.ready?.then?.(() => {
+    layoutMask();
+    update(false);
+  });
 
   reduce?.addEventListener?.("change", () => {
     if (reduce.matches && anim) {
@@ -266,6 +390,7 @@ function setup(track, win, doc) {
   });
 
   update(false);
+  layoutMask();
 }
 
 export function initPill(doc = document, win = window) {
