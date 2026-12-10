@@ -55,10 +55,10 @@ function makeWin({ reduced = false } = {}) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 // /pricing: track at (100,50), 1px border, padding 6, gap 4; three options.
-function pricing({ active = 0, marker = "aria-pressed" } = {}) {
+function pricing({ active = 0, marker = "aria-pressed", style = "" } = {}) {
   const attr = (i) =>
     marker === "class" ? (i === active ? 'class="opt is-active"' : 'class="opt"') : `${marker}="${i === active}"`;
-  document.body.innerHTML = `<div data-pill role="group">${[0, 1, 2]
+  document.body.innerHTML = `<div data-pill ${style ? `data-pill-style="${style}"` : ""} role="group">${[0, 1, 2]
     .map((i) => `<button ${attr(i)}>Opt ${i}</button>`)
     .join("")}</div>`;
   const track = document.querySelector("[data-pill]");
@@ -148,8 +148,36 @@ describe("init", () => {
 });
 
 describe("moves", () => {
-  it("a mutation of the active marker animates the stretch and ends on the target", async () => {
+  it("default: a mutation of the active marker tweens the whole box on cubic-bezier(.22,1,.36,1)", async () => {
     const { track, opts } = pricing();
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    expect(win.pending()).toBe(1);
+    expect(box(track).x).toBe(6); // nothing jumped yet
+    win.tick(1000 + 100);
+    const p = bezier(0.22, 1, 0.36, 1)(0.25);
+    const b = box(track);
+    expect(b.x).toBeCloseTo(6 + 168 * p);
+    expect(b.w).toBeCloseTo(80); // one box, no stretch
+    win.tick(1000 + 400);
+    expect(box(track)).toEqual({ x: 174, y: 6, w: 80, h: 40 });
+    expect(win.pending()).toBe(0);
+  });
+
+  it("default tween also follows a width change", async () => {
+    const { track, opts } = pricing();
+    rect(opts[2], [100 + 1 + 6 + 2 * 84, 57, 120, 40]);
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 100);
+    const p = bezier(0.22, 1, 0.36, 1)(0.25);
+    expect(box(track).w).toBeCloseTo(80 + 40 * p);
+  });
+
+  it("stretch (opt-in): a mutation animates the two edges and ends on the target", async () => {
+    const { track, opts } = pricing({ style: "stretch" });
     initPill(document, win);
     press(opts, 2);
     await flush();
@@ -169,8 +197,8 @@ describe("moves", () => {
     expect(win.pending()).toBe(0);
   });
 
-  it("moving left leads with the left edge", async () => {
-    const { track, opts } = pricing({ active: 2 });
+  it("stretch: moving left leads with the left edge", async () => {
+    const { track, opts } = pricing({ active: 2, style: "stretch" });
     initPill(document, win);
     press(opts, 0);
     await flush();
@@ -251,8 +279,8 @@ describe("moves", () => {
 });
 
 describe("rows (home 2×2 grid on phones)", () => {
-  function grid() {
-    document.body.innerHTML = `<div data-pill data-tabs-list>${[0, 1, 2, 3]
+  function grid(style = "") {
+    document.body.innerHTML = `<div data-pill ${style ? `data-pill-style="${style}"` : ""} data-tabs-list>${[0, 1, 2, 3]
       .map((i) => `<button data-tabs-tab aria-selected="${i === 0}" class="${i === 0 ? "is-active" : ""}">T${i}</button>`)
       .join("")}</div>`;
     const track = document.querySelector("[data-pill]");
@@ -267,8 +295,8 @@ describe("rows (home 2×2 grid on phones)", () => {
       b.classList.toggle("is-active", i === j);
     });
 
-  it("moves to another row with one eased translate (no stretch)", async () => {
-    const { track, opts } = grid();
+  it.each(["", "stretch"])("moves to another row with one eased translate (style=%j)", async (style) => {
+    const { track, opts } = grid(style);
     initPill(document, win);
     expect(box(track)).toEqual({ x: 8, y: 8, w: 150, h: 44 });
     sel(opts, 3);
@@ -283,8 +311,15 @@ describe("rows (home 2×2 grid on phones)", () => {
     expect(box(track)).toEqual({ x: 166, y: 60, w: 150, h: 44 });
   });
 
-  it("within a row it stretches", async () => {
-    const { track, opts } = grid();
+  it("within a row: tween by default, stretch when opted in", async () => {
+    let { track, opts } = grid();
+    initPill(document, win);
+    sel(opts, 1);
+    await flush();
+    win.tick(1000 + 100);
+    expect(box(track).w).toBeCloseTo(150);
+    ({ track, opts } = grid("stretch"));
+    win = makeWin();
     initPill(document, win);
     sel(opts, 1);
     await flush();
