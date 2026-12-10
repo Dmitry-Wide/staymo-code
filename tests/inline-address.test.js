@@ -336,6 +336,71 @@ describe("as a <form>", () => {
   });
 });
 
+describe("prefill from storage", () => {
+  const entry = (o = {}) => JSON.stringify({ address: "1 Test St, London", postal: "SW1V 1LW", ts: Date.now() - 60000, src: "header", ...o });
+
+  it("an empty field takes a fresh entry; submit goes through as stored", async () => {
+    win = makeWin({ storage: memStore({ [STORAGE_KEY]: entry({ beds: "3" }) }) });
+    const { input, postal, button } = page();
+    initInlineAddress(document, win);
+    expect(input.value).toBe("1 Test St, London");
+    expect(postal.value).toBe("SW1V 1LW");
+    expect(input.dataset.placeSelected).toBe("1");
+    expect(win.location.assign).not.toHaveBeenCalled(); // never auto-submits
+    button.click();
+    await settle();
+    expect(win.location.assign.mock.calls[0][0]).toContain("postal-code=SW1V+1LW");
+    expect(win.dataLayer).toContainEqual({ event: "inline_address_submit", method: "stored", form_location: "home-steps" });
+    expect(JSON.parse(win.sessionStorage.data[STORAGE_KEY])).toMatchObject({ beds: "3", src: "inline" });
+  });
+
+  it("an edited prefill reports typed", async () => {
+    win = makeWin({ storage: memStore({ [STORAGE_KEY]: entry() }) });
+    const { input, postal, button } = page();
+    initInlineAddress(document, win);
+    input.value = "2 Other St"; // autocomplete.js clears these on input
+    input.dataset.placeSelected = "";
+    postal.value = "";
+    button.click();
+    await settle();
+    expect(win.dataLayer).toContainEqual({ event: "inline_address_submit", method: "typed", form_location: "home-steps" });
+  });
+
+  it.each([
+    ["stale", { ts: Date.now() - 31 * 60 * 1000 }],
+    ["future", { ts: Date.now() + 60000 }],
+    ["no postcode", { postal: "" }],
+    ["no address", { address: "" }],
+  ])("ignores a %s entry", (_, o) => {
+    win = makeWin({ storage: memStore({ [STORAGE_KEY]: entry(o) }) });
+    const { input, postal } = page();
+    initInlineAddress(document, win);
+    expect(input.value).toBe("");
+    expect(postal.value).toBe("");
+  });
+
+  it("ignores bad JSON and blocked storage", () => {
+    win = makeWin({ storage: memStore({ [STORAGE_KEY]: "{oops" }) });
+    let s = page();
+    initInlineAddress(document, win);
+    expect(s.input.value).toBe("");
+    win = makeWin();
+    Object.defineProperty(win, "sessionStorage", { get: () => { throw new Error("blocked"); } });
+    s = page();
+    initInlineAddress(document, win);
+    expect(s.input.value).toBe("");
+  });
+
+  it("keeps what is already in the field", () => {
+    win = makeWin({ storage: memStore({ [STORAGE_KEY]: entry() }) });
+    const { root, input } = page();
+    input.value = "typed before init";
+    initInlineAddress(document, win);
+    expect(input.value).toBe("typed before init");
+    expect(root.querySelector('[data-input-id="postal-code-result"]').value).toBe("");
+  });
+});
+
 describe("autocomplete.js finds this form's postcode field", () => {
   it.each([
     ["div root", (f) => `<div data-form-type="inline-address">${f}</div>`],

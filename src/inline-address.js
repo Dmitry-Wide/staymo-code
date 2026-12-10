@@ -31,9 +31,13 @@
      /start-hosting?address=…&postal-code=…&sourcepath=<title> + ad params
      (utm_*, hsa_*, gclid, fbclid, msclkid), the same shape as the header bar.
    dataLayer: inline_address_focus (first focus of each root),
-              inline_address_submit {method: "pick"|"typed", form_location}
+              inline_address_submit {method: "pick"|"typed"|"stored", form_location}
               (method as at the click / Enter).
-   No prefill from storage (the header bar does that; this form starts empty).
+   Prefill, like the header bar: an empty field takes a fresh (<30 min)
+   "staymo_address" entry on init — address, postcode and the pick flag
+   (data-place-selected="1"), so it submits without a new lookup; editing the
+   field drops it (autocomplete.js clears the flag and the postcode). It never
+   auto-submits.
    Listeners live on the root (and its form), so the header bar and the hero
    form on the same page are untouched. */
 
@@ -59,15 +63,22 @@ export function buildStartUrl({ address, postal, title, pathname, search }) {
 
 const normalizePostcode = (p) => String(p || "").replace(/\s+/g, "").toUpperCase();
 
-function storedBeds(storage, postal) {
+// Fresh entry ({address, postal, beds?, ts, src}) or null, like header-address.js's
+// readStored. Never throws (private mode, bad JSON).
+export function readStored(storage, now = Date.now()) {
   try {
-    const entry = JSON.parse(storage.getItem(STORAGE_KEY) || "null");
-    const age = Date.now() - Number(entry && entry.ts);
-    if (!(age >= 0 && age < STORAGE_TTL_MS)) return undefined;
-    if (entry && entry.beds && normalizePostcode(entry.postal) === normalizePostcode(postal)) return String(entry.beds);
+    const entry = JSON.parse((storage && storage.getItem(STORAGE_KEY)) || "null");
+    if (!entry || typeof entry !== "object" || !entry.address || !entry.postal) return null;
+    const age = now - Number(entry.ts);
+    return age >= 0 && age < STORAGE_TTL_MS ? entry : null;
   } catch (e) {
-    /* private mode or bad JSON */
+    return null;
   }
+}
+
+function storedBeds(storage, postal) {
+  const entry = readStored(storage);
+  if (entry && entry.beds && normalizePostcode(entry.postal) === normalizePostcode(postal)) return String(entry.beds);
   return undefined;
 }
 
@@ -109,7 +120,9 @@ function setup(root, win, doc) {
     return String(v || "").trim() || doc.title;
   };
 
-  const methodNow = () => (input.dataset.placeSelected === "1" ? "pick" : "typed");
+  let fill = null; // value of our own prefill, to report method "stored"
+  const methodNow = () =>
+    fill !== null && input.value === fill ? "stored" : input.dataset.placeSelected === "1" ? "pick" : "typed";
 
   // A suggestion highlighted in Google's visible dropdown: Enter picks it.
   const suggestionHighlighted = () =>
@@ -177,6 +190,16 @@ function setup(root, win, doc) {
       },
       true
     );
+
+  // --- Prefill from a fresh stored entry ---
+  const stored = readStored(storage);
+  if (stored && !input.value.trim()) {
+    input.value = String(stored.address);
+    if (postalInput) postalInput.value = String(stored.postal);
+    input.dataset.placeSelected = "1";
+    fill = input.value;
+    if (typeof win.staymoClearAddrError === "function") win.staymoClearAddrError(input);
+  }
 
   // Back/forward cache restores the page mid-"submitting".
   win.addEventListener("pageshow", () => {
