@@ -8,6 +8,11 @@
    Markup (data-* contract):
      [data-pill]                     the track; data-pill-ms="400" = duration
                                      of a move in ms (default 400);
+                                     data-pill-ms-sm="300" = the duration while
+                                     (max-width: 767px) matches (absent or not
+                                     a number ≥ 0 → data-pill-ms / default; an
+                                     empty value counts as 0 = no motion, as
+                                     for data-pill-ms);
                                      data-pill-style="stretch" = opt-in stretch
                                      motion within a row (see Motion);
                                      data-pill-ease=".4,0,.2,1" = the default
@@ -183,9 +188,18 @@ function setup(track, win, doc) {
   track.insertBefore(ind, track.firstChild);
   track.setAttribute("data-pill-ready", "");
 
+  const small = typeof win.matchMedia === "function" ? win.matchMedia("(max-width: 767px)") : null;
+  // Same rule as before for both: present and Number(value) >= 0.
+  const msAttr = (name) => {
+    const n = Number(track.getAttribute(name));
+    return track.hasAttribute(name) && n >= 0 ? n : null;
+  };
+  // Read at the start of each move: data-pill-ms-sm on phones, else data-pill-ms.
   const ms = () => {
-    const v = Number(track.getAttribute("data-pill-ms"));
-    return v >= 0 && track.hasAttribute("data-pill-ms") ? v : DEFAULT_MS;
+    const sm = small && small.matches ? msAttr("data-pill-ms-sm") : null;
+    if (sm !== null) return sm;
+    const v = msAttr("data-pill-ms");
+    return v !== null ? v : DEFAULT_MS;
   };
   const reduce = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const now = () => (win.performance && win.performance.now ? win.performance.now() : Date.now());
