@@ -50,21 +50,29 @@
      and everything under prefers-reduced-motion: reduce (followed live).
 
    Mask (only with data-pill-mask; without it nothing below exists):
-     <div data-pill-mask-layer aria-hidden="true" inert> appended to the track:
-     inline position:absolute; inset:0; z-index:2; pointer-events:none, and
-     clip-path: inset(… round <the pill's border-radius>) = the pill's box on
-     screen, updated every frame with it (at rest: the active option). It holds
-     a copy of each option (deep clone with every attribute but class removed,
-     so no ids, ARIA, data-* or handlers; .is-active dropped), each in a wrapper placed exactly
-     over its original (same border box: 2×2 rows and two-line labels wrap
-     the same way); re-placed on resize and when fonts load. So the labels'
-     copies show only inside the pill and their edge moves with it. Colour is
-     page CSS, e.g.
+     <span data-pill-mask-layer aria-hidden="true" inert> inserted right after
+     the indicator (so the first two children are the module's; :last-child
+     rules on options are untouched): inline display:block; position:absolute;
+     top:0; left:0; z-index:2; pointer-events:none; width/height = the track's
+     scroll size (a sideways-scrolling row of pills is covered), and
+     clip-path: inset(… round <the pill's border-radius; % of the pill's box
+     turned into px>) = the pill's box on screen, updated every frame with it
+     (at rest: the active option). It holds a copy of each option (deep clone;
+     removed: id, name, form, for, tabindex, accesskey, autofocus, role,
+     aria-*, data-*, on*; classes .is-active and .w--current dropped; a copied
+     <button> gets type="button" so it is never a form's default button), each
+     in a wrapper placed exactly over its original (same border box: 2×2 rows
+     and two-line labels wrap the same way). The copies are rebuilt on resize,
+     when fonts load, and on every change of the options (active marker,
+     options added or removed — the pill's own layer changes are ignored), so
+     a transform on the track (e.g. an entrance scale) settles at the next
+     change. So the labels' copies show only inside the pill and their edge
+     moves with it. Colour is page CSS, e.g.
        [data-pill-mask-layer] * { color: #fff; background: transparent;
                                   border-color: transparent; box-shadow: none; }
      (a selector on the copies themselves: an option class that sets its own
-     colour would beat a colour merely inherited from the layer). Option text
-     changes are not followed.
+     colour would beat a colour merely inherited from the layer). Text changes
+     inside an option are not followed.
 
    Required CSS (Webflow side; class names are examples):
      [data-pill-ready] { position: relative; }        the pill's containing block
@@ -187,16 +195,19 @@ function setup(track, win, doc) {
   // --- Mask: white copies of the labels, clipped to the pill's box ---
   let mask = null; // { layer, w, h, radius }
   if (track.hasAttribute("data-pill-mask")) {
-    const layer = doc.createElement("div");
+    const layer = doc.createElement("span");
     layer.setAttribute("data-pill-mask-layer", "");
     layer.setAttribute("aria-hidden", "true");
     layer.setAttribute("inert", "");
-    Object.assign(layer.style, { position: "absolute", top: "0", right: "0", bottom: "0", left: "0", zIndex: "2", pointerEvents: "none" });
+    Object.assign(layer.style, { display: "block", position: "absolute", top: "0", left: "0", zIndex: "2", pointerEvents: "none" });
     mask = { layer, w: 0, h: 0, radius: "0px" };
   }
 
+  const DROP = /^(id|name|form|for|tabindex|accesskey|autofocus|role|aria-.*|data-.*|on.*)$/i;
   const strip = (el) => {
-    [...el.attributes].forEach((a) => a.name !== "class" && el.removeAttribute(a.name));
+    [...el.attributes].forEach((a) => DROP.test(a.name) && el.removeAttribute(a.name));
+    el.classList?.remove("is-active", "w--current");
+    if (el.tagName === "BUTTON") el.setAttribute("type", "button");
     [...el.children].forEach(strip);
   };
 
@@ -219,16 +230,17 @@ function setup(track, win, doc) {
         height: `${r.height}px`,
       });
       const copy = el.cloneNode(true);
-      strip(copy);
-      copy.classList.remove("is-active"); // no active-option styles on the copy
+      strip(copy); // no ids, ARIA, data-*, handlers or active-option styles
       // Same border box as the original, whatever its CSS sizing.
       Object.assign(copy.style, { width: "100%", height: "100%", margin: "0", boxSizing: "border-box" });
       wrap.appendChild(copy);
       layer.appendChild(wrap);
     }
-    if (!layer.parentNode) track.appendChild(layer);
-    mask.w = track.clientWidth || tr.width - track.clientLeft * 2;
-    mask.h = track.clientHeight || tr.height - track.clientTop * 2;
+    if (!layer.parentNode) track.insertBefore(layer, ind.nextSibling);
+    mask.w = track.scrollWidth || track.clientWidth || tr.width - track.clientLeft * 2;
+    mask.h = track.scrollHeight || track.clientHeight || tr.height - track.clientTop * 2;
+    layer.style.width = `${mask.w}px`;
+    layer.style.height = `${mask.h}px`;
     const cs = typeof win.getComputedStyle === "function" ? win.getComputedStyle(ind) : null;
     mask.radius = (cs && cs.borderRadius) || "0px";
     clip(cur);
@@ -243,7 +255,9 @@ function setup(track, win, doc) {
     }
     const r = Math.max(0, mask.w - (b.x + b.w));
     const bt = Math.max(0, mask.h - (b.y + b.h));
-    st.clipPath = `inset(${b.y}px ${r}px ${bt}px ${b.x}px round ${mask.radius})`;
+    // In clip-path a % radius would be of the whole layer: make it the pill's.
+    const rad = /%/.test(mask.radius) ? `${(parseFloat(mask.radius) / 100) * Math.min(b.w, b.h)}px` : mask.radius;
+    st.clipPath = `inset(${b.y}px ${r}px ${bt}px ${b.x}px round ${rad})`;
   }
 
   function render(b) {
@@ -322,9 +336,26 @@ function setup(track, win, doc) {
     anim.frame = win.requestAnimationFrame(frame);
   }
 
+  let ro = null;
   const MO = win.MutationObserver || (typeof MutationObserver === "function" ? MutationObserver : null);
   if (MO) {
-    new MO(() => update(true)).observe(track, {
+    new MO((records) => {
+      // Option changes (active marker, options added/removed) rebuild the
+      // copies; the module's own layer and indicator changes do not.
+      if (mask) {
+        const own = (n) => n === mask.layer || n === ind || mask.layer.contains(n);
+        const relevant = records.some(
+          (r) =>
+            !own(r.target) &&
+            (r.type !== "childList" || [...r.addedNodes, ...r.removedNodes].some((n) => !own(n)))
+        );
+        if (relevant) {
+          layoutMask();
+          if (ro) options(track).forEach((el) => ro.observe(el)); // new options too
+        }
+      }
+      update(true);
+    }).observe(track, {
       subtree: true,
       childList: true,
       attributes: true,
@@ -333,7 +364,7 @@ function setup(track, win, doc) {
   }
 
   if (typeof win.ResizeObserver === "function") {
-    const ro = new win.ResizeObserver(() => {
+    ro = new win.ResizeObserver(() => {
       layoutMask();
       update(false);
     });

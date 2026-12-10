@@ -511,6 +511,73 @@ describe("data-pill-mask", () => {
     expect(layer(track).children.length).toBe(3);
   });
 
+  it("the layer sits right after the indicator: :last-child stays on the last option", () => {
+    const { track, opts } = masked();
+    initPill(document, win);
+    expect(track.children[0].hasAttribute("data-pill-ind")).toBe(true);
+    expect(track.children[1].hasAttribute("data-pill-mask-layer")).toBe(true);
+    expect(track.lastElementChild).toBe(opts[2]);
+    expect(layer(track).tagName).toBe("SPAN");
+  });
+
+  it("covers a sideways-scrolling track (scroll size, not the visible width)", () => {
+    const { track, opts } = masked({ active: 2 });
+    def(track, "scrollWidth", () => 408);
+    def(track, "scrollLeft", () => 146);
+    // scrolled 146px: the third option is at 6+168-146 on screen
+    opts.forEach((b, i) => rect(b, [100 + 1 + 6 + i * 84 - 146, 57, 80, 40]));
+    initPill(document, win);
+    const l = layer(track);
+    expect(l.style.width).toBe("408px");
+    expect(l.children[2].style.left).toBe("174px");
+    expect(l.style.clipPath).toBe("inset(6px 154px 6px 174px round 999px)");
+  });
+
+  it("options added or removed later rebuild the copies", async () => {
+    const { track } = masked();
+    initPill(document, win);
+    const b = document.createElement("button");
+    b.textContent = "Opt 3";
+    b.setAttribute("aria-pressed", "false");
+    rect(b, [100 + 1 + 6 + 3 * 84, 57, 80, 40]);
+    track.appendChild(b);
+    await flush();
+    expect(layer(track).children.length).toBe(4);
+    expect(layer(track).children[3].style.left).toBe(`${6 + 3 * 84}px`);
+    b.remove();
+    await flush();
+    expect(layer(track).children.length).toBe(3);
+  });
+
+  it("copies are never a form's submit button, and keep what draws the label", () => {
+    document.body.innerHTML = `<form><input name="q"><div data-pill data-pill-mask>
+      <button type="button" aria-pressed="true" class="opt w--current" data-x onclick="x()"><svg viewBox="0 0 8 8"><path d="M0 0h8"></path></svg><span hidden>sr</span>A</button>
+      <button aria-pressed="false" class="opt">B</button></div></form>`;
+    const track = document.querySelector("[data-pill]");
+    rect(track, [0, 0, 200, 50]);
+    track.querySelectorAll("button").forEach((b, i) => rect(b, [5 + i * 95, 5, 90, 40]));
+    initPill(document, win);
+    const copies = [...layer(track).querySelectorAll("button")];
+    expect(copies.map((c) => c.getAttribute("type"))).toEqual(["button", "button"]);
+    expect(copies[0].className).toBe("opt");
+    expect(copies[0].hasAttribute("onclick")).toBe(false);
+    expect(copies[0].hasAttribute("data-x")).toBe(false);
+    expect(copies[0].querySelector("svg").getAttribute("viewBox")).toBe("0 0 8 8");
+    expect(copies[0].querySelector("path").getAttribute("d")).toBe("M0 0h8");
+    expect(copies[0].querySelector("span").hasAttribute("hidden")).toBe(true);
+    // the form's default button is still the original
+    expect(document.querySelector("form").querySelector('button:not([type="button"])')).toBe(
+      track.querySelectorAll(":scope > button")[1]
+    );
+  });
+
+  it("a % pill radius becomes px of the pill's box", () => {
+    const { track } = masked({ active: 1 });
+    win.getComputedStyle = () => ({ borderRadius: "50%" });
+    initPill(document, win);
+    expect(layer(track).style.clipPath).toBe("inset(6px 90px 6px 90px round 20px)");
+  });
+
   it("the layer is not an option and does not trigger moves", async () => {
     const { track, opts } = masked();
     initPill(document, win);
