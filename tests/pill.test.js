@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { initPill, stretchAt, bezier } from "../src/pill.js";
+import { initPill, stretchAt, bezier, parseEase } from "../src/pill.js";
 
 // happy-dom has no layout: every element gets the viewport rect we give it.
 const def = (el, k, f) => Object.defineProperty(el, k, { configurable: true, get: f });
@@ -55,10 +55,10 @@ function makeWin({ reduced = false } = {}) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 // /pricing: track at (100,50), 1px border, padding 6, gap 4; three options.
-function pricing({ active = 0, marker = "aria-pressed", style = "" } = {}) {
+function pricing({ active = 0, marker = "aria-pressed", style = "", extra = "" } = {}) {
   const attr = (i) =>
     marker === "class" ? (i === active ? 'class="opt is-active"' : 'class="opt"') : `${marker}="${i === active}"`;
-  document.body.innerHTML = `<div data-pill ${style ? `data-pill-style="${style}"` : ""} role="group">${[0, 1, 2]
+  document.body.innerHTML = `<div data-pill ${style ? `data-pill-style="${style}"` : ""} ${extra} role="group">${[0, 1, 2]
     .map((i) => `<button ${attr(i)}>Opt ${i}</button>`)
     .join("")}</div>`;
   const track = document.querySelector("[data-pill]");
@@ -311,6 +311,18 @@ describe("rows (home 2×2 grid on phones)", () => {
     expect(box(track)).toEqual({ x: 166, y: 60, w: 150, h: 44 });
   });
 
+  it.each(["", "stretch"])("across rows the tween takes data-pill-ease (style=%j)", async (style) => {
+    const { track, opts } = grid(style);
+    track.setAttribute("data-pill-ease", ".4,0,.2,1");
+    initPill(document, win);
+    sel(opts, 3);
+    await flush();
+    win.tick(1000 + 100);
+    const p = bezier(0.4, 0, 0.2, 1)(0.25);
+    expect(box(track).x).toBeCloseTo(8 + 158 * p);
+    expect(box(track).y).toBeCloseTo(8 + 52 * p);
+  });
+
   it("within a row: tween by default, stretch when opted in", async () => {
     let { track, opts } = grid();
     initPill(document, win);
@@ -325,6 +337,68 @@ describe("rows (home 2×2 grid on phones)", () => {
     await flush();
     win.tick(1000 + 100);
     expect(box(track).w).toBeGreaterThan(200);
+  });
+});
+
+describe("data-pill-ease", () => {
+  it("home preset: 550 ms on cubic-bezier(.4,0,.2,1)", async () => {
+    const { track, opts } = pricing({ extra: 'data-pill-ms="550" data-pill-ease=".4,0,.2,1"' });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 137.5); // k = .25
+    const p = bezier(0.4, 0, 0.2, 1)(0.25);
+    expect(p).not.toBeCloseTo(bezier(0.22, 1, 0.36, 1)(0.25), 2);
+    expect(box(track).x).toBeCloseTo(6 + 168 * p);
+    win.tick(1000 + 549);
+    expect(box(track).x).toBeLessThan(174);
+    win.tick(1000 + 550);
+    expect(box(track)).toEqual({ x: 174, y: 6, w: 80, h: 40 });
+  });
+
+  it.each([
+    ["missing", ""],
+    ["three numbers", 'data-pill-ease=".4,0,.2"'],
+    ["five numbers", 'data-pill-ease=".4,0,.2,1,1"'],
+    ["text", 'data-pill-ease="ease-in-out"'],
+    ["x1 out of range", 'data-pill-ease="1.5,0,.2,1"'],
+    ["x2 out of range", 'data-pill-ease=".4,0,-.1,1"'],
+    ["empty part", 'data-pill-ease=".4,,.2,1"'],
+  ])("%s → the default curve, unchanged", async (_, extra) => {
+    const { track, opts } = pricing({ extra });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 100);
+    expect(box(track).x).toBeCloseTo(6 + 168 * bezier(0.22, 1, 0.36, 1)(0.25));
+  });
+
+  it("is read at the start of each move", async () => {
+    const { track, opts } = pricing();
+    initPill(document, win);
+    track.setAttribute("data-pill-ease", "0,0,1,1"); // linear
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 100);
+    expect(box(track).x).toBeCloseTo(6 + 168 * 0.25);
+  });
+
+  it("stretch within a row ignores it (across rows: see the rows tests)", async () => {
+    const { track, opts } = pricing({ style: "stretch", extra: 'data-pill-ease="0,0,1,1"' });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 100);
+    expect(box(track).x).toBeCloseTo(6); // stretch: trailing edge not moved yet
+  });
+
+  it("parseEase", () => {
+    expect(parseEase(".4,0,.2,1")).toEqual([0.4, 0, 0.2, 1]);
+    expect(parseEase(" 0.22 , 1 , 0.36 , 1 ")).toEqual([0.22, 1, 0.36, 1]);
+    expect(parseEase("0,-1,1,2")).toEqual([0, -1, 1, 2]); // y may overshoot, as in CSS
+    expect(parseEase(null)).toBe(null);
+    expect(parseEase("1,2,3")).toBe(null);
+    expect(parseEase("a,b,c,d")).toBe(null);
   });
 });
 
