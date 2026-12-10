@@ -9,8 +9,10 @@
      [data-pill]                     the track; data-pill-ms="400" = duration
                                      of a move in ms (default 400);
                                      data-pill-ms-sm="300" = the duration while
-                                     (max-width: 767px) matches (absent or
-                                     invalid → data-pill-ms / default);
+                                     (max-width: 767px) matches (absent or not
+                                     a number ≥ 0 → data-pill-ms / default; an
+                                     empty value counts as 0 = no motion, as
+                                     for data-pill-ms);
                                      data-pill-style="stretch" = opt-in stretch
                                      motion within a row (see Motion);
                                      data-pill-ease=".4,0,.2,1" = the default

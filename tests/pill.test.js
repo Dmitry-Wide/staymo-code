@@ -387,6 +387,43 @@ describe("data-pill-ms-sm", () => {
     expect(box(track).x).toBe(174);
   });
 
+  it.each([
+    ['data-pill-ms=""', 0],
+    ['data-pill-ms="abc"', 400],
+    ['data-pill-ms="-5"', 400],
+    ['data-pill-ms=" 300 "', 300],
+  ])("without -sm, old data-pill-ms values keep their meaning: %s → %i ms", async (extra, dur) => {
+    phone(false);
+    const { track, opts } = pricing({ extra });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    if (dur === 0) {
+      expect(win.pending()).toBe(0);
+      expect(box(track).x).toBe(174);
+      return;
+    }
+    win.tick(1000 + dur - 1);
+    expect(box(track).x).toBeLessThan(174);
+    win.tick(1000 + dur);
+    expect(box(track).x).toBe(174);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["returning null", () => null],
+  ])("matchMedia %s → data-pill-ms", async (_, mm) => {
+    win.matchMedia = mm;
+    const { track, opts } = pricing({ extra: 'data-pill-ms="550" data-pill-ms-sm="300"' });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 300);
+    expect(box(track).x).toBeLessThan(174);
+    win.tick(1000 + 550);
+    expect(box(track).x).toBe(174);
+  });
+
   it("0 on phones = no motion", async () => {
     phone(true);
     const { track, opts } = pricing({ extra: 'data-pill-ms-sm="0"' });
