@@ -1,0 +1,317 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { initPill, stretchAt, bezier } from "../src/pill.js";
+
+// happy-dom has no layout: every element gets the viewport rect we give it.
+const def = (el, k, f) => Object.defineProperty(el, k, { configurable: true, get: f });
+function rect(el, box) {
+  el._box = box;
+  el.getBoundingClientRect = () => {
+    const [left, top, width, height] = el._box;
+    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+  };
+}
+
+// A fake window: frames run on demand with a given timestamp.
+function makeWin({ reduced = false } = {}) {
+  const frames = new Map();
+  let id = 0;
+  const listeners = new Set();
+  const mq = { matches: reduced, addEventListener: (_, f) => listeners.add(f) };
+  const ros = [];
+  const win = {
+    t: 1000,
+    performance: { now: () => win.t },
+    requestAnimationFrame: (f) => (frames.set(++id, f), id),
+    cancelAnimationFrame: (i) => frames.delete(i),
+    matchMedia: () => mq,
+    MutationObserver: window.MutationObserver,
+    ResizeObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        this.els = [];
+        ros.push(this);
+      }
+      observe(el) {
+        this.els.push(el);
+      }
+    },
+    // Advance time to t and run the pending frames.
+    tick(t) {
+      win.t = t;
+      const fs = [...frames.values()];
+      frames.clear();
+      fs.forEach((f) => f(t));
+    },
+    pending: () => frames.size,
+    setReduced(on) {
+      mq.matches = on;
+      listeners.forEach((f) => f({ matches: on }));
+    },
+    resize: () => ros.forEach((r) => r.cb([])),
+  };
+  return win;
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// /pricing: track at (100,50), 1px border, padding 6, gap 4; three options.
+function pricing({ active = 0, marker = "aria-pressed" } = {}) {
+  const attr = (i) =>
+    marker === "class" ? (i === active ? 'class="opt is-active"' : 'class="opt"') : `${marker}="${i === active}"`;
+  document.body.innerHTML = `<div data-pill role="group">${[0, 1, 2]
+    .map((i) => `<button ${attr(i)}>Opt ${i}</button>`)
+    .join("")}</div>`;
+  const track = document.querySelector("[data-pill]");
+  rect(track, [100, 50, 1 + 6 + 3 * 80 + 2 * 4 + 6 + 1, 1 + 6 + 40 + 6 + 1]);
+  def(track, "clientLeft", () => 1);
+  def(track, "clientTop", () => 1);
+  const opts = [...track.querySelectorAll("button")];
+  opts.forEach((b, i) => rect(b, [100 + 1 + 6 + i * 84, 50 + 1 + 6, 80, 40]));
+  return { track, opts };
+}
+
+const ind = (track) => track.querySelector("[data-pill-ind]");
+function box(track) {
+  const s = ind(track).style;
+  const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\)/.exec(s.transform);
+  return { x: +m[1], y: +m[2], w: parseFloat(s.width), h: parseFloat(s.height) };
+}
+function press(opts, i, attr = "aria-pressed") {
+  opts.forEach((b, j) => b.setAttribute(attr, String(i === j)));
+}
+
+let win;
+beforeEach(() => {
+  win = makeWin();
+});
+
+describe("init", () => {
+  it("inserts the indicator first, marks the track ready, sets only geometry", () => {
+    const { track } = pricing();
+    initPill(document, win);
+    const el = track.firstElementChild;
+    expect(el.hasAttribute("data-pill-ind")).toBe(true);
+    expect(el.getAttribute("aria-hidden")).toBe("true");
+    expect(track.hasAttribute("data-pill-ready")).toBe(true);
+    expect(el.style.position).toBe("absolute");
+    expect(el.style.pointerEvents).toBe("none");
+    expect(el.style.background).toBe("");
+    initPill(document, win); // idempotent
+    expect(track.querySelectorAll("[data-pill-ind]").length).toBe(1);
+  });
+
+  it("measures from the padding box: inset = padding on every side, despite the border", () => {
+    const { track, opts } = pricing({ active: 2 });
+    initPill(document, win);
+    const b = box(track);
+    expect(b).toEqual({ x: 6 + 2 * 84, y: 6, w: 80, h: 40 });
+    // right gap: padding-box width (track width - 2 borders) - right edge = 6
+    const inner = track.getBoundingClientRect().width - 2;
+    expect(inner - (b.x + b.w)).toBe(6);
+    expect(track.getBoundingClientRect().height - 2 - (b.y + b.h)).toBe(6);
+    expect(opts[2].getAttribute("aria-pressed")).toBe("true"); // ARIA untouched
+  });
+
+  it.each([
+    ["aria-pressed", "aria-pressed"],
+    ["aria-selected", "aria-selected"],
+    ["class", ".is-active"],
+  ])("finds the active option by %s", (marker) => {
+    const { track } = pricing({ active: 1, marker });
+    initPill(document, win);
+    expect(box(track).x).toBe(6 + 84);
+  });
+
+  it("uses [data-pill-item] when present", () => {
+    document.body.innerHTML = `<div data-pill><a data-pill-item>A</a><a data-pill-item class="is-active">B</a><button aria-pressed="true">X</button></div>`;
+    const track = document.querySelector("[data-pill]");
+    rect(track, [0, 0, 300, 50]);
+    const [a, b] = track.querySelectorAll("[data-pill-item]");
+    rect(a, [10, 5, 100, 40]);
+    rect(b, [120, 5, 100, 40]);
+    initPill(document, win);
+    expect(box(track)).toEqual({ x: 120, y: 5, w: 100, h: 40 });
+  });
+
+  it("no active option → zero size", () => {
+    const { track } = pricing({ active: -1 });
+    initPill(document, win);
+    expect(ind(track).style.width).toBe("0px");
+    expect(ind(track).style.height).toBe("0px");
+  });
+
+  it("first placement has no animation", () => {
+    pricing();
+    initPill(document, win);
+    expect(win.pending()).toBe(0);
+  });
+});
+
+describe("moves", () => {
+  it("a mutation of the active marker animates the stretch and ends on the target", async () => {
+    const { track, opts } = pricing();
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    expect(win.pending()).toBe(1);
+    expect(box(track).x).toBe(6); // nothing jumped yet
+    win.tick(1000 + 100); // k = .25: right (leading) edge well ahead, left (trailing) not moved
+    let b = box(track);
+    expect(b.x).toBeCloseTo(6);
+    expect(b.x + b.w).toBeGreaterThan(86 + (174 + 80 - 86) * 0.8);
+    win.tick(1000 + 220); // k = .55: leading edge arrived
+    b = box(track);
+    expect(b.x + b.w).toBeCloseTo(6 + 2 * 84 + 80);
+    expect(b.x).toBeGreaterThan(6);
+    expect(b.x).toBeLessThan(174);
+    win.tick(1000 + 400);
+    expect(box(track)).toEqual({ x: 174, y: 6, w: 80, h: 40 });
+    expect(win.pending()).toBe(0);
+  });
+
+  it("moving left leads with the left edge", async () => {
+    const { track, opts } = pricing({ active: 2 });
+    initPill(document, win);
+    press(opts, 0);
+    await flush();
+    win.tick(1000 + 100);
+    const b = box(track);
+    expect(b.x + b.w).toBeCloseTo(174 + 80); // right edge still home
+    expect(b.x).toBeLessThan(174 - 0.8 * 168);
+  });
+
+  it("follows tabs.js-style changes (aria-selected + .is-active together)", async () => {
+    const { track, opts } = pricing({ marker: "aria-selected" });
+    initPill(document, win);
+    opts.forEach((b, j) => {
+      b.setAttribute("aria-selected", String(j === 1));
+      b.classList.toggle("is-active", j === 1);
+    });
+    await flush();
+    win.tick(1000 + 400);
+    expect(box(track).x).toBe(90);
+  });
+
+  it("data-pill-ms sets the duration", async () => {
+    const { track, opts } = pricing();
+    track.setAttribute("data-pill-ms", "200");
+    initPill(document, win);
+    press(opts, 1);
+    await flush();
+    win.tick(1000 + 200);
+    expect(box(track).x).toBe(90);
+    expect(win.pending()).toBe(0);
+  });
+
+  it("an interruption starts from the box on screen", async () => {
+    const { track, opts } = pricing();
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + 150);
+    const mid = box(track);
+    win.t = 1150;
+    press(opts, 0);
+    await flush();
+    expect(box(track)).toEqual(mid); // no jump on the change itself
+    win.tick(1150 + 1); // first frame of the new move is next to mid
+    const b = box(track);
+    expect(Math.abs(b.x - mid.x)).toBeLessThan(5);
+    expect(Math.abs(b.x + b.w - (mid.x + mid.w))).toBeLessThan(5);
+    win.tick(1150 + 400);
+    expect(box(track).x).toBe(6);
+  });
+
+  it("prefers-reduced-motion: jumps, followed live", async () => {
+    const { track, opts } = pricing();
+    win.setReduced(true);
+    initPill(document, win);
+    press(opts, 1);
+    await flush();
+    expect(win.pending()).toBe(0);
+    expect(box(track).x).toBe(90);
+    win.setReduced(false);
+    press(opts, 2);
+    await flush();
+    expect(win.pending()).toBe(1);
+    win.tick(1000 + 100);
+    win.setReduced(true); // mid-move → lands at once
+    expect(box(track).x).toBe(174);
+    expect(win.pending()).toBe(0);
+  });
+
+  it("a resize places without animation", () => {
+    const { track, opts } = pricing({ active: 1 });
+    initPill(document, win);
+    opts.forEach((b, i) => rect(b, [100 + 7 + i * 100, 57, 96, 40]));
+    win.resize();
+    expect(win.pending()).toBe(0);
+    expect(box(track)).toEqual({ x: 106, y: 6, w: 96, h: 40 });
+  });
+});
+
+describe("rows (home 2×2 grid on phones)", () => {
+  function grid() {
+    document.body.innerHTML = `<div data-pill data-tabs-list>${[0, 1, 2, 3]
+      .map((i) => `<button data-tabs-tab aria-selected="${i === 0}" class="${i === 0 ? "is-active" : ""}">T${i}</button>`)
+      .join("")}</div>`;
+    const track = document.querySelector("[data-pill]");
+    rect(track, [0, 0, 8 + 150 + 8 + 150 + 8, 8 + 44 + 8 + 44 + 8]);
+    const opts = [...track.querySelectorAll("button")];
+    opts.forEach((b, i) => rect(b, [8 + (i % 2) * 158, 8 + Math.floor(i / 2) * 52, 150, 44]));
+    return { track, opts };
+  }
+  const sel = (opts, i) =>
+    opts.forEach((b, j) => {
+      b.setAttribute("aria-selected", String(i === j));
+      b.classList.toggle("is-active", i === j);
+    });
+
+  it("moves to another row with one eased translate (no stretch)", async () => {
+    const { track, opts } = grid();
+    initPill(document, win);
+    expect(box(track)).toEqual({ x: 8, y: 8, w: 150, h: 44 });
+    sel(opts, 3);
+    await flush();
+    win.tick(1000 + 100);
+    const b = box(track);
+    const p = bezier(0.22, 1, 0.36, 1)(0.25);
+    expect(b.x).toBeCloseTo(8 + 158 * p);
+    expect(b.y).toBeCloseTo(8 + 52 * p);
+    expect(b.w).toBeCloseTo(150); // width tweened, not stretched
+    win.tick(1000 + 400);
+    expect(box(track)).toEqual({ x: 166, y: 60, w: 150, h: 44 });
+  });
+
+  it("within a row it stretches", async () => {
+    const { track, opts } = grid();
+    initPill(document, win);
+    sel(opts, 1);
+    await flush();
+    win.tick(1000 + 100);
+    expect(box(track).w).toBeGreaterThan(200);
+  });
+});
+
+describe("curves", () => {
+  it("stretch: edges at k=0 and k=1, width never negative", () => {
+    const a = { x: 0, y: 0, w: 80, h: 40 };
+    const b = { x: 168, y: 0, w: 80, h: 40 };
+    expect(stretchAt(a, b, 0)).toEqual(a);
+    expect(stretchAt(a, b, 1)).toEqual(b);
+    for (let k = 0; k <= 1; k += 0.05) expect(stretchAt(a, b, k).w).toBeGreaterThanOrEqual(80 - 1e-9);
+  });
+
+  it("bezier matches CSS end points and is monotonic", () => {
+    const f = bezier(0.22, 1, 0.36, 1);
+    expect(f(0)).toBe(0);
+    expect(f(1)).toBe(1);
+    let prev = 0;
+    for (let x = 0.01; x < 1; x += 0.01) {
+      const y = f(x);
+      expect(y).toBeGreaterThanOrEqual(prev);
+      prev = y;
+    }
+    expect(f(0.5)).toBeGreaterThan(0.85); // strong ease-out
+  });
+});
