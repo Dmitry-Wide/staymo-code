@@ -358,11 +358,15 @@ describe("prefill from storage", () => {
     win = makeWin({ storage: memStore({ [STORAGE_KEY]: entry() }) });
     const { input, postal, button } = page();
     initInlineAddress(document, win);
-    input.value = "2 Other St"; // autocomplete.js clears these on input
-    input.dataset.placeSelected = "";
-    postal.value = "";
+    // a real edit before Maps (and autocomplete.js's input listener) loaded
+    input.value = "2 Other St";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.dataset.placeSelected).toBeUndefined();
+    expect(postal.value).toBe(""); // the old postcode never goes with the new address
     button.click();
     await settle();
+    expect(win.staymoValidateAddress).toHaveBeenCalled();
+    expect(win.location.assign.mock.calls[0][0]).toContain("address=2+Other+St");
     expect(win.dataLayer).toContainEqual({ event: "inline_address_submit", method: "typed", form_location: "home-steps" });
   });
 

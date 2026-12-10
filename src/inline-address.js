@@ -35,9 +35,9 @@
               (method as at the click / Enter).
    Prefill, like the header bar: an empty field takes a fresh (<30 min)
    "staymo_address" entry on init — address, postcode and the pick flag
-   (data-place-selected="1"), so it submits without a new lookup; editing the
-   field drops it (autocomplete.js clears the flag and the postcode). It never
-   auto-submits.
+   (data-place-selected="1"), so it submits without a new lookup; any edit
+   drops the flag and the postcode (done here too, since autocomplete.js's own
+   listener exists only once Maps has loaded). It never auto-submits.
    Listeners live on the root (and its form), so the header bar and the hero
    form on the same page are untouched. */
 
@@ -199,6 +199,12 @@ function setup(root, win, doc) {
     input.dataset.placeSelected = "1";
     fill = input.value;
     if (typeof win.staymoClearAddrError === "function") win.staymoClearAddrError(input);
+    input.addEventListener("input", () => {
+      if (fill === null || input.value === fill) return;
+      fill = null;
+      delete input.dataset.placeSelected;
+      if (postalInput) postalInput.value = "";
+    });
   }
 
   // Back/forward cache restores the page mid-"submitting".
