@@ -7,7 +7,9 @@
 
    Markup (data-* contract):
      [data-pill]                     the track; data-pill-ms="400" = duration
-                                     of a move in ms (default 400)
+                                     of a move in ms (default 400);
+                                     data-pill-style="stretch" = opt-in stretch
+                                     motion within a row (see Motion)
        button ×N                     options: the track's element children that
                                      are buttons — or, when any is present,
        [data-pill-item] ×N           the [data-pill-item] elements inside it
@@ -26,14 +28,14 @@
              width and height 0.
 
    Motion (each change of the active option, or of its box):
-     same row   the two edges move separately ("stretch"): the leading edge
-                (right when moving right, left when moving left) runs
-                easeOutQuart over the first 55% of the duration, the trailing
-                edge easeOutQuart over the last 75% (from 25%), so the pill
-                stretches toward the target, then catches up; fast start, slow
-                end.
-     new row    (e.g. a 2×2 grid on phones) translate, width and height
-                together on cubic-bezier(.22,1,.36,1).
+     default    one box tween: translate, width and height together on
+                cubic-bezier(.22,1,.36,1) — fast start, slow end; same row and
+                across rows (e.g. a 2×2 grid on phones) alike.
+     stretch    only with data-pill-style="stretch", and only within a row
+                (another row still tweens): the two edges move separately —
+                the leading edge (right when moving right, left when moving
+                left) runs easeOutQuart over the first 55% of the duration, the
+                trailing edge easeOutQuart from 25% to the end.
      A change mid-move starts from the box on screen, never jumps.
      Placed without motion: the first placement, size changes
      (ResizeObserver; during a move they retarget it instead), fonts loaded,
@@ -133,7 +135,7 @@ function setup(track, win, doc) {
   const now = () => (win.performance && win.performance.now ? win.performance.now() : Date.now());
 
   let cur = null; // box on screen
-  let anim = null; // { from, to, start, dur, row, frame }
+  let anim = null; // { from, to, start, dur, tween, frame }
 
   function render(b) {
     cur = b;
@@ -172,7 +174,7 @@ function setup(track, win, doc) {
       render(to);
       return;
     }
-    render(anim.row ? tweenAt(anim.from, anim.to, k) : stretchAt(anim.from, anim.to, k));
+    render(anim.tween ? tweenAt(anim.from, anim.to, k) : stretchAt(anim.from, anim.to, k));
     anim.frame = win.requestAnimationFrame(frame);
   }
 
@@ -202,8 +204,10 @@ function setup(track, win, doc) {
     }
     const from = cur;
     stop();
-    const row = Math.abs(from.y - to.y) >= Math.max(1, Math.min(from.h, to.h) / 2);
-    anim = { from, to, start: now(), dur: ms(), row, frame: 0 };
+    const tween =
+      track.getAttribute("data-pill-style") !== "stretch" ||
+      Math.abs(from.y - to.y) >= Math.max(1, Math.min(from.h, to.h) / 2);
+    anim = { from, to, start: now(), dur: ms(), tween, frame: 0 };
     anim.frame = win.requestAnimationFrame(frame);
   }
 
