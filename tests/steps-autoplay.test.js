@@ -118,8 +118,9 @@ describe("init", () => {
   });
 
   it("works without photos; ignores a nested [data-steps]", () => {
-    document.body.innerHTML = `<div data-steps id="a"><div data-steps-item><div data-steps-bar></div>
-      <div data-steps id="b"><div data-steps-item></div><div data-steps-item></div></div></div>
+    document.body.innerHTML = `<div data-steps id="a"><div data-steps-item>
+      <div data-steps id="b"><div data-steps-item><div data-steps-bar id="inner-bar"></div></div><div data-steps-item></div></div>
+      <div data-steps-bar id="outer-bar"></div></div>
       <div data-steps-item><div data-steps-bar></div></div></div>`;
     initStepsAutoplay(document, win);
     const a = document.getElementById("a");
@@ -141,7 +142,10 @@ describe("init", () => {
     win.run(0, 7000);
     expect(outer.map((x) => x.classList.contains("is-active"))).toEqual([false, true]);
     // the outer root's bar list has only its own bars
-    expect(outer[0].querySelector("[data-steps-bar]").style.transform).toBe("scaleX(0)");
+    expect(document.getElementById("outer-bar").style.transform).toBe("scaleX(0)");
+    win.run(7000, 7000 + 3500);
+    expect(document.getElementById("inner-bar").style.transform).toBe("scaleX(0.5)"); // inner wrapped to step 1, not overwritten by the outer root
+    expect(document.getElementById("outer-bar").style.transform).toBe("scaleX(0)"); // outer step 2 active
   });
 
   it("a single step never advances; a missing bar is fine", () => {
