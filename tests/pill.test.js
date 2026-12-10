@@ -340,6 +340,75 @@ describe("rows (home 2×2 grid on phones)", () => {
   });
 });
 
+describe("data-pill-ms-sm", () => {
+  // matchMedia per query: phone width and reduced motion separately.
+  function phone(on) {
+    let w = on;
+    win.matchMedia = (q) => ({
+      get matches() {
+        return q.includes("max-width: 767px") ? w : false;
+      },
+      addEventListener() {},
+    });
+    return (v) => (w = v);
+  }
+  const at = async (extra, isPhone, t) => {
+    const set = phone(isPhone);
+    const { track, opts } = pricing({ extra });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    win.tick(1000 + t);
+    return { track, opts, set };
+  };
+
+  it("on phones the move takes data-pill-ms-sm", async () => {
+    const { track } = await at('data-pill-ms="550" data-pill-ms-sm="300"', true, 300);
+    expect(box(track).x).toBe(174); // done at 300
+    expect(win.pending()).toBe(0);
+  });
+
+  it("on wider screens data-pill-ms still rules", async () => {
+    const { track } = await at('data-pill-ms="550" data-pill-ms-sm="300"', false, 300);
+    expect(box(track).x).toBeLessThan(174);
+    win.tick(1000 + 550);
+    expect(box(track).x).toBe(174);
+  });
+
+  it.each([
+    ["absent", 'data-pill-ms="550"', 550],
+    ["invalid", 'data-pill-ms="550" data-pill-ms-sm="fast"', 550],
+    ["negative", 'data-pill-ms="550" data-pill-ms-sm="-1"', 550],
+    ["absent, no data-pill-ms", "", 400],
+  ])("on phones, %s → falls back (%s)", async (_, extra, dur) => {
+    const { track } = await at(extra, true, dur - 1);
+    expect(box(track).x).toBeLessThan(174);
+    win.tick(1000 + dur);
+    expect(box(track).x).toBe(174);
+  });
+
+  it("0 on phones = no motion", async () => {
+    phone(true);
+    const { track, opts } = pricing({ extra: 'data-pill-ms-sm="0"' });
+    initPill(document, win);
+    press(opts, 2);
+    await flush();
+    expect(win.pending()).toBe(0);
+    expect(box(track).x).toBe(174);
+  });
+
+  it("is read at the start of each move (rotating a tablet)", async () => {
+    const { track, opts, set } = await at('data-pill-ms="550" data-pill-ms-sm="300"', true, 300);
+    expect(box(track).x).toBe(174);
+    set(false);
+    win.t = 2000;
+    press(opts, 0);
+    await flush();
+    win.tick(2000 + 300);
+    expect(box(track).x).toBeGreaterThan(6); // still moving: 550 now
+  });
+});
+
 describe("data-pill-ease", () => {
   it("home preset: 550 ms on cubic-bezier(.4,0,.2,1)", async () => {
     const { track, opts } = pricing({ extra: 'data-pill-ms="550" data-pill-ease=".4,0,.2,1"' });
