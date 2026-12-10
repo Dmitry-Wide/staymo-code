@@ -9,7 +9,11 @@
      [data-pill]                     the track; data-pill-ms="400" = duration
                                      of a move in ms (default 400);
                                      data-pill-style="stretch" = opt-in stretch
-                                     motion within a row (see Motion)
+                                     motion within a row (see Motion);
+                                     data-pill-ease=".4,0,.2,1" = the default
+                                     tween's curve, four numbers as in CSS
+                                     cubic-bezier() (x1, x2 within 0…1);
+                                     missing or invalid → .22,1,.36,1
        button ×N                     options: the track's element children that
                                      are buttons — or, when any is present,
        [data-pill-item] ×N           the [data-pill-item] elements inside it
@@ -29,8 +33,10 @@
 
    Motion (each change of the active option, or of its box):
      default    one box tween: translate, width and height together on
-                cubic-bezier(.22,1,.36,1) — fast start, slow end; same row and
-                across rows (e.g. a 2×2 grid on phones) alike.
+                cubic-bezier(.22,1,.36,1) — fast start, slow end (or the
+                data-pill-ease curve, read at the start of each move); same row
+                and across rows (e.g. a 2×2 grid on phones) alike. Under
+                stretch, a move across rows uses this tween too.
      stretch    only with data-pill-style="stretch", and only within a row
                 (another row still tweens): the two edges move separately —
                 the leading edge (right when moving right, left when moving
@@ -88,6 +94,28 @@ export function bezier(x1, y1, x2, y2) {
 }
 const easeRow = bezier(0.22, 1, 0.36, 1);
 
+// data-pill-ease="x1,y1,x2,y2" → [x1,y1,x2,y2], or null when missing/invalid
+// (not exactly four finite numbers, or x1/x2 outside 0…1 as CSS requires).
+export function parseEase(v) {
+  if (v == null) return null;
+  const parts = String(v).split(",").map((t) => t.trim());
+  if (parts.length !== 4 || parts.some((t) => t === "")) return null;
+  const n = parts.map(Number);
+  if (n.some((x) => !Number.isFinite(x))) return null;
+  if (n[0] < 0 || n[0] > 1 || n[2] < 0 || n[2] > 1) return null;
+  return n;
+}
+
+const easeCache = new Map();
+function easeFor(track) {
+  const v = track.getAttribute("data-pill-ease");
+  const n = parseEase(v);
+  if (!n) return easeRow;
+  const key = n.join(",");
+  if (!easeCache.has(key)) easeCache.set(key, bezier(...n));
+  return easeCache.get(key);
+}
+
 // Box of the stretch at k ∈ [0,1] from box a to box b (same row).
 export function stretchAt(a, b, k) {
   const lead = easeOutQuart(clamp01(k / 0.55));
@@ -100,8 +128,8 @@ export function stretchAt(a, b, k) {
   return { x: l, y: a.y + (b.y - a.y) * lead, w: r - l, h: a.h + (b.h - a.h) * lead };
 }
 
-function tweenAt(a, b, k) {
-  const p = easeRow(k);
+function tweenAt(a, b, k, ease = easeRow) {
+  const p = ease(k);
   return { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, w: a.w + (b.w - a.w) * p, h: a.h + (b.h - a.h) * p };
 }
 
@@ -174,7 +202,7 @@ function setup(track, win, doc) {
       render(to);
       return;
     }
-    render(anim.tween ? tweenAt(anim.from, anim.to, k) : stretchAt(anim.from, anim.to, k));
+    render(anim.tween ? tweenAt(anim.from, anim.to, k, anim.ease) : stretchAt(anim.from, anim.to, k));
     anim.frame = win.requestAnimationFrame(frame);
   }
 
@@ -207,7 +235,7 @@ function setup(track, win, doc) {
     const tween =
       track.getAttribute("data-pill-style") !== "stretch" ||
       Math.abs(from.y - to.y) >= Math.max(1, Math.min(from.h, to.h) / 2);
-    anim = { from, to, start: now(), dur: ms(), tween, frame: 0 };
+    anim = { from, to, start: now(), dur: ms(), tween, ease: easeFor(track), frame: 0 };
     anim.frame = win.requestAnimationFrame(frame);
   }
 
