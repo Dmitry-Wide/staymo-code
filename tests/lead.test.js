@@ -6,6 +6,8 @@ import {
   readDomEstimate,
   readSourceParams,
   readFirstTouch,
+  readChoiceLabel,
+  CHOICE_FIELDS,
   FIRST_TOUCH_KEY,
   SOURCE_MAX,
   HS_ENDPOINT,
@@ -632,5 +634,91 @@ describe("result-screen gate (window.estGoTo)", () => {
     expect(engine).not.toHaveBeenCalled();
     expect(state()).toBe(null); // the restarted enquiry has no state yet
     expect(form.requestSubmit).toHaveBeenCalledTimes(1); // the record is still kept
+  });
+});
+
+describe("funnel answers (rental_duration / hosting_readiness)", () => {
+  // Live /start-hosting markup: radios outside the form, label holds the text and an aria-hidden check mark.
+  const DURATION = [
+    ["short_term", "All year round"],
+    ["mid_term", "Several months a year"],
+    ["flexible", "Only when I’m away"],
+    ["not_sure", "Not sure yet"],
+  ];
+  const READINESS = [
+    ["now", "Now"],
+    ["within_1_month", "Within 1 month"],
+    ["1_3_months", "In 1–3 months"],
+    ["not_sure", "Later / Not sure yet"],
+  ];
+  const radios = (name, opts) =>
+    opts
+      .map(
+        ([v, t]) =>
+          `<label class="est2__option"><input type="radio" name="${name}" value="${v}"/>` +
+          `<div class="est2__option__text">${t}</div><div aria-hidden="true" class="est2__option__check">✓</div></label>`
+      )
+      .join("");
+
+  beforeEach(() => {
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      `<div>${radios("rental_duration", DURATION)}</div><div>${radios("hosting_readiness", READINESS)}</div>`
+    );
+  });
+  const choose = (name, value) => {
+    document.querySelector(`input[name="${name}"][value="${value}"]`).checked = true;
+  };
+  async function run() {
+    destroy = initLead();
+    click("[start-ready-button]");
+    estimateReady();
+    await flush();
+    return sentFields();
+  }
+
+  it("nothing chosen → both properties omitted", async () => {
+    const f = await run();
+    expect(CHOICE_FIELDS.rental_duration in f).toBe(false);
+    expect(CHOICE_FIELDS.hosting_readiness in f).toBe(false);
+    expect(Object.keys(f).some((k) => k === "rental_duration" || k === "hosting_readiness")).toBe(false);
+  });
+
+  it.each(DURATION)("rental_duration %s → label text %j", async (value, text) => {
+    choose("rental_duration", value);
+    const f = await run();
+    expect(f.how_long_do_you_plan_to_let_your_property_for).toBe(text);
+    expect("when_would_you_like_to_get_started" in f).toBe(false);
+  });
+
+  it.each(READINESS)("hosting_readiness %s → label text %j", async (value, text) => {
+    choose("hosting_readiness", value);
+    const f = await run();
+    expect(f.when_would_you_like_to_get_started).toBe(text);
+    expect("how_long_do_you_plan_to_let_your_property_for" in f).toBe(false);
+  });
+
+  it("sends both, as label text (no slug, no check mark), read at send time", async () => {
+    choose("rental_duration", "short_term");
+    destroy = initLead();
+    click("[start-ready-button]");
+    choose("hosting_readiness", "within_1_month"); // changed after the click
+    estimateReady();
+    await flush();
+    const f = sentFields();
+    expect(f.how_long_do_you_plan_to_let_your_property_for).toBe("All year round");
+    expect(f.when_would_you_like_to_get_started).toBe("Within 1 month");
+    expect(JSON.stringify(sentBody())).not.toMatch(/short_term|within_1_month|✓/);
+  });
+
+  it("readChoiceLabel: label[for] too; no label → empty", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<input type="radio" id="q1" name="q_for" value="a" checked><label for="q1"> Via  for </label>` +
+        `<input type="radio" name="q_bare" value="b" checked>`
+    );
+    expect(readChoiceLabel(document, "q_for")).toBe("Via for");
+    expect(readChoiceLabel(document, "q_bare")).toBe("");
+    expect(readChoiceLabel(document, "rental_duration")).toBe("");
   });
 });
