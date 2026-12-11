@@ -26,6 +26,12 @@
    - lead_start (landing URL, origin + path) and first_referrer (external referrer of
      the landing page) from sessionStorage "staymo_first_touch" (written by
      prelead.js), read only with Cookiebot Statistics consent at send time.
+
+   Funnel answers (not personal data; sent for everyone, nothing chosen → omitted):
+   the visible label text of the checked radio (not its value slug), CRM asked for
+   text (Chris, 2026-12-10). The radios sit outside the form, read from the page:
+   - name=rental_duration   → how_long_do_you_plan_to_let_your_property_for
+   - name=hosting_readiness → when_would_you_like_to_get_started
    JS binds to data-* attributes and the form id only. No dependencies. */
 
 export const HS_ENDPOINT =
@@ -47,6 +53,12 @@ export const SOURCE_PARAMS = [
 // Same key/format as prelead.js (duplicated: modules don't import each other).
 export const FIRST_TOUCH_KEY = "staymo_first_touch";
 export const SOURCE_MAX = 255;
+
+// Page radio name → HubSpot contact property (value = visible label text).
+export const CHOICE_FIELDS = {
+  rental_duration: "how_long_do_you_plan_to_let_your_property_for",
+  hosting_readiness: "when_would_you_like_to_get_started",
+};
 
 const GATE = Symbol.for("staymo.lead.gate");
 const CALCULATING = /^calculating(…|\.\.\.)?$/i;
@@ -116,6 +128,26 @@ export function readFirstTouch(win = window, storage = sessionStore(win)) {
   }
 }
 
+// Visible label text of the checked radio `name`, or "" (none checked / no label).
+// The check mark and other aria-hidden parts of the label are not part of the text.
+export function readChoiceLabel(doc, name) {
+  const input = doc.querySelector(`input[type="radio"][name="${name}"]:checked`);
+  const label = input && ((input.labels && input.labels[0]) || input.closest("label"));
+  if (!label) return "";
+  const copy = label.cloneNode(true);
+  copy.querySelectorAll('input, [aria-hidden="true"]').forEach((el) => el.remove());
+  return clip(normalizeName(copy.textContent));
+}
+
+function readChoices(doc) {
+  const out = {};
+  for (const [name, prop] of Object.entries(CHOICE_FIELDS)) {
+    const v = readChoiceLabel(doc, name);
+    if (v) out[prop] = v;
+  }
+  return out;
+}
+
 // Funnel values, read at send time.
 export function readLead(doc = document, win = doc.defaultView || window) {
   const touch = readFirstTouch(win);
@@ -138,6 +170,7 @@ export function readLead(doc = document, win = doc.defaultView || window) {
       val(doc.querySelector('[data-input-id="beds-count"]')) ||
       val(doc.querySelector("[data-rooms-input]")),
     zip: val(doc.querySelector('[data-input-id="postal-code-result"]')),
+    ...readChoices(doc),
     ...readSourceParams(win.location?.search || ""),
   };
 }
@@ -157,6 +190,7 @@ const FIELD_ORDER = [
   "property_address",
   "property_bedrooms",
   "zip",
+  ...Object.values(CHOICE_FIELDS),
   "first_referrer",
   ...SOURCE_PARAMS,
 ];
