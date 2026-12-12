@@ -32,7 +32,20 @@
    text (Chris, 2026-12-10). The radios sit outside the form, read from the page:
    - name=rental_duration   → how_long_do_you_plan_to_let_your_property_for
    - name=hosting_readiness → when_would_you_like_to_get_started
-   JS binds to data-* attributes and the form id only. No dependencies. */
+   JS binds to data-* attributes and the form id only. No dependencies.
+
+   Estimate-first flow (a page with [start-email-button], engine.js; Dmitry 2026-12-12,
+   decision 1: «Как у Азы — заявка сразу после почты»): the enquiry goes to HubSpot on a
+   valid [start-email-button] click (email, address, bedrooms, postcode, rental_estimation,
+   source fields, funnel answers if any); later submissions with the same email add to it:
+   the answers (window event staymo:answers) and name + phone (a valid [start-call-button]
+   click; a phone typed without +, 0 or 44 gets "+44 ", the prefix shown on screen).
+   Submissions go one at a time; the result screen waits for the ones in flight (cap as
+   above); <html data-lead-state> is "failed" while any failed, [data-lead-retry] re-sends
+   them. The Webflow form is submitted once, after the first enquiry settles. The same
+   email + address + estimate again (Back and forward) is not re-sent.
+   Letter switch (decision 2): a visible [data-estimate-letter="<HubSpot property>"] adds
+   that property = "true" to the enquiry; hidden, or no property name yet → nothing added. */
 
 export const HS_ENDPOINT =
   "https://api.hsforms.com/submissions/v3/integration/submit/27197787/bb8a49ad-059b-4f04-a8dd-0a1b743fb9e6";
@@ -61,6 +74,7 @@ export const CHOICE_FIELDS = {
 };
 
 const GATE = Symbol.for("staymo.lead.gate");
+export const LETTER_SELECTOR = "[data-estimate-letter]";
 const CALCULATING = /^calculating(…|\.\.\.)?$/i;
 
 function val(el) {
@@ -175,6 +189,60 @@ export function readLead(doc = document, win = doc.defaultView || window) {
   };
 }
 
+// UK by default: the field shows a fixed +44 in front of it.
+export function normalizePhone(v) {
+  const t = String(v || "").trim().replace(/\s+/g, " ");
+  if (!t) return "";
+  if (/^[+0]/.test(t)) return t;
+  const digits = t.replace(/\D/g, "");
+  if (digits.startsWith("44") && digits.length >= 12) return "+" + t;
+  return "+44 " + t;
+}
+
+// The site's phone field runs intl-tel-input (country picker, +44 by default): its full
+// number wins; without it, the typed value with normalizePhone.
+export function readPhone(doc = document, win = doc.defaultView || window) {
+  const input = doc.querySelector('[data-input="phone"]');
+  const typed = val(input);
+  if (!typed) return "";
+  try {
+    const lib = win.intlTelInput;
+    const iti = lib && typeof lib.getInstance === "function" ? lib.getInstance(input) : null;
+    const full = iti && typeof iti.getNumber === "function" ? iti.getNumber() : "";
+    if (/^\+\d{7,}$/.test(full || "")) return full;
+  } catch (e) {
+    /* fall back to the typed value */
+  }
+  return normalizePhone(typed);
+}
+
+function isShown(el, win) {
+  if (!el || el.closest(".w-condition-invisible")) return false;
+  try {
+    return win.getComputedStyle(el).display !== "none";
+  } catch (e) {
+    return true;
+  }
+}
+
+// { "<property>": "true" } when the letter line is on the page and visible.
+export function readLetterFlag(doc = document, win = doc.defaultView || window) {
+  const el = doc.querySelector(LETTER_SELECTOR);
+  const name = el ? String(el.getAttribute("data-estimate-letter") || "").trim() : "";
+  return name && isShown(el, win) ? { [name]: "true" } : {};
+}
+
+// Any estimate on the page that is no longer the placeholder.
+export function readAnyEstimate(doc = document) {
+  const own = readDomEstimate(doc);
+  if (own) return own;
+  for (const el of doc.querySelectorAll('[data-output="estimate-range"]')) {
+    const t = String(el.textContent || "").trim();
+    if (t && !CALCULATING.test(t)) return t;
+  }
+  return "";
+}
+
 export function isContactComplete(lead) {
   return !!(lead.full_name && lead.phone && isEmailLike(lead.email));
 }
@@ -201,6 +269,9 @@ export function buildPayload(lead, { pageUri, pageName, hutk } = {}) {
     name,
     value: String(lead[name]),
   }));
+  for (const [name, value] of Object.entries(lead.extra || {})) {
+    if (value && !FIELD_ORDER.includes(name)) fields.push({ objectTypeId: "0-1", name, value: String(value) });
+  }
   const context = { pageUri, pageName };
   if (hutk) context.hutk = hutk;
   return { fields, context };
@@ -274,6 +345,7 @@ export function initLead(doc = document, { win = window, delays = RETRY_DELAYS, 
   const root = doc.documentElement;
   const form = doc.querySelector(FORM_SELECTOR);
   if (form) form.setAttribute("data-hs-do-not-collect", "true");
+  if (doc.querySelector("[start-email-button]")) return initEstimateFirst(doc, { win, delays, cap });
 
   let alive = true;
   let flow = newFlow();
@@ -400,6 +472,168 @@ export function initLead(doc = document, { win = window, delays = RETRY_DELAYS, 
     const fn = current;
     delete win.estGoTo;
     if (fn !== undefined) win.estGoTo = fn; // a gate passes straight through once !alive
+  };
+}
+
+// Estimate-first flow (see the header): one enquiry per email, additions after it.
+function initEstimateFirst(doc, { win, delays, cap }) {
+  const root = doc.documentElement;
+  let alive = true;
+  let flow = newFlow();
+
+  function newFlow() {
+    // sent: signature of the last enquiry; queue: submissions one at a time.
+    // choices / call: signatures of the last answers and name + phone sent (one send per change).
+    return { sent: "", email: "", choices: "", call: "", queue: Promise.resolve(), pending: 0, failed: [], webflowDone: false };
+  }
+
+  function setState(s) {
+    if (s) root.setAttribute("data-lead-state", s);
+    else root.removeAttribute("data-lead-state");
+  }
+
+  function enqueue(f, lead, { first = false } = {}) {
+    f.pending++;
+    setState("sending");
+    // Never rejects: a throw (a bad cookie, a payload error) counts as a failed send, so
+    // the queue, the pending count and the result-screen gate keep working.
+    f.queue = f.queue.then(async () => {
+      let res;
+      try {
+        const payload = buildPayload(lead, {
+          pageUri: win.location.href,
+          pageName: doc.title,
+          hutk: getHutk(win, doc),
+        });
+        res = await submitToHubSpot(payload, { delays });
+      } catch (e) {
+        res = { ok: false, status: 0, errors: [{ message: String(e?.message || e) }] };
+      }
+      f.pending--;
+      if (!alive) return;
+      if (!res.ok) {
+        console.error("[lead] HubSpot submission failed", res.status, res.errors);
+        f.failed.push(lead);
+      }
+      if (f === flow) {
+        setState(f.pending ? "sending" : f.failed.length ? "failed" : "sent");
+        win.dispatchEvent(
+          new CustomEvent(res.ok ? "staymo:lead-sent" : "staymo:lead-failed", {
+            detail: { status: res.status, errors: res.errors },
+          })
+        );
+      }
+      if (first && !f.webflowDone) {
+        f.webflowDone = true;
+        try {
+          submitWebflowForm(doc, lead);
+        } catch (e) {
+          console.error("[lead] Webflow form submit failed", e);
+        }
+      }
+    });
+  }
+
+  function onEmail() {
+    const f = flow;
+    const all = readLead(doc, win);
+    if (!isEmailLike(all.email)) return;
+    const estimate = readAnyEstimate(doc);
+    const lead = {
+      email: all.email,
+      lead_start: all.lead_start,
+      first_referrer: all.first_referrer,
+      property_address: all.property_address,
+      property_bedrooms: all.property_bedrooms,
+      zip: all.zip,
+      rental_estimation: estimate,
+      ...readChoices(doc),
+      ...readSourceParams(win.location?.search || ""),
+      extra: readLetterFlag(doc, win),
+    };
+    const sig = JSON.stringify([lead.email, lead.property_address, lead.zip, lead.property_bedrooms, estimate]);
+    if (sig === f.sent) return;
+    f.sent = sig;
+    f.email = lead.email;
+    f.choices = JSON.stringify([lead.email, readChoices(doc)]);
+    enqueue(f, lead, { first: true });
+  }
+
+  function onAnswers() {
+    const f = flow;
+    if (!f.email) return;
+    const choices = readChoices(doc);
+    const sig = JSON.stringify([f.email, choices]);
+    if (!Object.keys(choices).length || sig === f.choices) return;
+    f.choices = sig;
+    enqueue(f, { email: f.email, ...choices });
+  }
+
+  function onCall() {
+    const f = flow;
+    if (!f.email) return;
+    const fullName = normalizeName(val(doc.querySelector('[data-input="full-name"]')));
+    const phone = readPhone(doc, win);
+    if (!fullName || !phone) return;
+    const sig = JSON.stringify([f.email, fullName, phone]);
+    if (sig === f.call) return; // a second click while the first send is held
+    f.call = sig;
+    enqueue(f, { email: f.email, full_name: fullName, ...splitName(fullName), phone });
+  }
+
+  function onClick(e) {
+    const t = e.target;
+    if (!t || typeof t.closest !== "function") return;
+    if (t.closest("[start-email-button]")) return onEmail();
+    if (t.closest("[start-call-button]")) return onCall();
+    if (t.closest("[start-restart]")) {
+      flow = newFlow();
+      setState(null);
+      return;
+    }
+    if (t.closest("[data-lead-retry]")) {
+      const f = flow;
+      if (f.pending || !f.failed.length) return;
+      const again = f.failed;
+      f.failed = [];
+      again.forEach((lead) => enqueue(f, lead));
+    }
+  }
+
+  function makeGate(fn) {
+    const gate = function (key, ...rest) {
+      const f = flow;
+      if (!alive || key !== "result" || !f.pending) return fn.call(this, key, ...rest);
+      Promise.race([f.queue, sleep(cap)]).then(() => {
+        // A restart while waiting cancels the pending result screen.
+        if (!alive || f === flow) fn.call(this, key, ...rest);
+      });
+    };
+    gate[GATE] = true;
+    return gate;
+  }
+
+  const wrap = (v) => (typeof v === "function" && !v[GATE] ? makeGate(v) : v);
+  let current = wrap(win.estGoTo);
+  Object.defineProperty(win, "estGoTo", {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set: (v) => {
+      current = wrap(v);
+    },
+  });
+
+  doc.addEventListener("click", onClick);
+  win.addEventListener("staymo:answers", onAnswers);
+
+  return function destroy() {
+    alive = false;
+    doc.removeEventListener("click", onClick);
+    win.removeEventListener("staymo:answers", onAnswers);
+    const fn = current;
+    delete win.estGoTo;
+    if (fn !== undefined) win.estGoTo = fn;
   };
 }
 
