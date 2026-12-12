@@ -337,6 +337,29 @@ describe("result screen and failures", () => {
     expect(form.requestSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("a throw inside a send counts as failed: the queue goes on and the result still shows", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    window.Cookiebot = { consent: { statistics: true } };
+    document.cookie = "hubspotutk=%E0%A4%A"; // malformed: decodeURIComponent throws
+    try {
+      const goTo = vi.fn();
+      window.estGoTo = goTo;
+      destroy = initLead(document, { delays: [] });
+      click("[start-email-button]");
+      await flush();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state()).toBe("failed");
+      expect(form.requestSubmit).toHaveBeenCalledTimes(1);
+      click("[start-call-button]");
+      window.estGoTo("result");
+      await flush();
+      expect(goTo).toHaveBeenCalledWith("result");
+    } finally {
+      document.cookie = "hubspotutk=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+      delete window.Cookiebot;
+    }
+  });
+
   it("restart forgets the enquiry: the same details later are a new one", async () => {
     destroy = initLead();
     click("[start-email-button]");

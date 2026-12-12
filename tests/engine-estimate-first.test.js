@@ -328,6 +328,28 @@ describe("initStepper — estimate-first flow", () => {
     window.removeEventListener("staymo:answers", answers);
   });
 
+  it("a Next button on the questions step needs both answers and reports them", async () => {
+    fixture();
+    const next = document.createElement("div");
+    next.setAttribute("start-next", "");
+    stepEl(2).appendChild(next);
+    const answers = vi.fn();
+    window.addEventListener("staymo:answers", answers);
+    initStepper();
+    window.estGoTo(2);
+    $('input[value="short_term"]').checked = true;
+    next.click();
+    expect(stepActive(2)).toBe(true);
+    pick("hosting_readiness", "now");
+    next.click(); // before the 200 ms auto-advance
+    expect(stepActive(3)).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(answers).toHaveBeenCalledTimes(1);
+    expect(answers.mock.calls[0][0].detail).toEqual({ rental_duration: "short_term", hosting_readiness: "now" });
+    expect(events().filter((e) => e === "est_answers")).toHaveLength(1);
+    window.removeEventListener("staymo:answers", answers);
+  });
+
   it("Back within the 200 ms cancels the pending advance", async () => {
     fixture();
     initStepper();

@@ -376,6 +376,17 @@ export function initStepper(doc = document) {
   // Quick changes within the 200 ms coalesce into one advance (one answers report).
   steps.forEach((step, idx) => {
     if ([addressIdx, contactIdx, estimateIdx, callIdx].includes(idx)) return;
+    // Estimate-first: report the step's answers (dataLayer once per change, lead.js each time).
+    const report = () => {
+      if (!estimateFirst) return;
+      const answers = readAnswers(step);
+      const sig = JSON.stringify(answers);
+      if (sig !== sent.answers) {
+        sent.answers = sig;
+        dataLayer.push({ event: "est_answers", ...answers });
+      }
+      emit("staymo:answers", answers);
+    };
     const onPick = (e) => {
       if (!e.target.matches('input[type="radio"]')) return;
       setStepError(step, false);
@@ -383,15 +394,7 @@ export function initStepper(doc = document) {
       clearTimeout(advanceTimer);
       advanceTimer = setTimeout(() => {
         advanceTimer = null;
-        if (estimateFirst) {
-          const answers = readAnswers(step);
-          const sig = JSON.stringify(answers);
-          if (sig !== sent.answers) {
-            sent.answers = sig;
-            dataLayer.push({ event: "est_answers", ...answers });
-          }
-          emit("staymo:answers", answers);
-        }
+        report();
         setStep(idx + 1);
       }, 200);
     };
@@ -408,11 +411,14 @@ export function initStepper(doc = document) {
     const nb = step.querySelector("[start-next]");
     if (nb) {
       nb.addEventListener("click", () => {
-        if (!step.querySelector('input[type="radio"]:checked')) {
+        // estimate-first: Next needs every group, like the auto-advance (Skip moves on without).
+        const ok = estimateFirst ? allAnswered(step) : step.querySelector('input[type="radio"]:checked');
+        if (!ok) {
           setStepError(step, true);
           return;
         }
         setStepError(step, false);
+        report();
         setStep(idx + 1);
       });
     }

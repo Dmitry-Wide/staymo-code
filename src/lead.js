@@ -495,13 +495,20 @@ function initEstimateFirst(doc, { win, delays, cap }) {
   function enqueue(f, lead, { first = false } = {}) {
     f.pending++;
     setState("sending");
+    // Never rejects: a throw (a bad cookie, a payload error) counts as a failed send, so
+    // the queue, the pending count and the result-screen gate keep working.
     f.queue = f.queue.then(async () => {
-      const payload = buildPayload(lead, {
-        pageUri: win.location.href,
-        pageName: doc.title,
-        hutk: getHutk(win, doc),
-      });
-      const res = await submitToHubSpot(payload, { delays });
+      let res;
+      try {
+        const payload = buildPayload(lead, {
+          pageUri: win.location.href,
+          pageName: doc.title,
+          hutk: getHutk(win, doc),
+        });
+        res = await submitToHubSpot(payload, { delays });
+      } catch (e) {
+        res = { ok: false, status: 0, errors: [{ message: String(e?.message || e) }] };
+      }
       f.pending--;
       if (!alive) return;
       if (!res.ok) {
@@ -518,7 +525,11 @@ function initEstimateFirst(doc, { win, delays, cap }) {
       }
       if (first && !f.webflowDone) {
         f.webflowDone = true;
-        submitWebflowForm(doc, lead);
+        try {
+          submitWebflowForm(doc, lead);
+        } catch (e) {
+          console.error("[lead] Webflow form submit failed", e);
+        }
       }
     });
   }
