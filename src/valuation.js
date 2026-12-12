@@ -1,5 +1,10 @@
 /* Valuation + lead-transfer. JS binds to data-* / contract attributes only.
-   Behaviour ported 1:1 from the inline embed; contract unchanged (rename = Plan 2c). */
+   Behaviour ported 1:1 from the inline embed; contract unchanged (rename = Plan 2c).
+   Two triggers: a click on [start-ready-button] (estimate after the contacts, then the
+   result screen) and the window event staymo:address-ready from engine.js in the
+   estimate-first flow (estimate straight after the address, then estGoTo("estimate");
+   the result screen comes later, the chart is drawn whenever it shows).
+   [data-output="beds-label"] gets "Studio" / "1 bedroom" / "N bedrooms". */
 
 export function getUTMFromURL(href) {
   const q = new URL(href).searchParams;
@@ -38,6 +43,15 @@ export function buildRequestBody({ fullAddress, postcode, beds, utm }) {
   }
 
   return parts.join("&");
+}
+
+// "Studio" for 0, "1 bedroom", "N bedrooms"; "" when there is no number.
+export function bedsLabel(beds) {
+  const t = String(beds ?? "").trim();
+  const n = Number(t);
+  if (!t || !Number.isFinite(n)) return "";
+  if (n === 0) return "Studio";
+  return n === 1 ? "1 bedroom" : `${n} bedrooms`;
 }
 
 export function isValidEstimate(r) {
@@ -162,6 +176,9 @@ export function applyOutputs(doc, { response, fullAddress, postcode, beds, leads
 
   set('[data-output="address"]', showAddress || fullAddress || postcode);
 
+  const bl = bedsLabel(beds);
+  if (bl) set('[data-output="beds-label"]', bl);
+
   // Hidden/form field used for HubSpot.
   // Must receive the monthly estimate range, not annual revenue.
   const estimationValue = estimateRange;
@@ -223,7 +240,15 @@ function showNoResultsState(doc, address) {
 
 // Draw the chart once the result screen is actually visible.
 // longTerm = ll_estimate monthly long-term rent.
+// One waiting observer at a time: a newer estimate replaces the older one's draw.
+let chartObs = null;
+function stopChartWait() {
+  if (chartObs) chartObs.disconnect();
+  chartObs = null;
+}
+
 function drawChartWhenVisible(doc, min, max, longTerm) {
+  stopChartWait();
   if (!window.initChart) return;
 
   const screen = doc.querySelector("[start-result]");
@@ -240,10 +265,11 @@ function drawChartWhenVisible(doc, min, max, longTerm) {
 
   const obs = new MutationObserver(() => {
     if (getComputedStyle(screen).display !== "none") {
-      obs.disconnect();
+      stopChartWait();
       window.initChart(min, max, longTerm);
     }
   });
+  chartObs = obs;
 
   obs.observe(screen, {
     attributes: true,
@@ -252,78 +278,88 @@ function drawChartWhenVisible(doc, min, max, longTerm) {
 }
 
 export function initValuation(doc = document) {
-  doc.addEventListener("click", (e) => {
-    const trigger = e.target.closest("[start-ready-button]");
+  // estimateFirst: the address alone started it; the estimate step comes next.
+  function run(estimateFirst) {
+    const addressEl =
+      doc.querySelector("#autocompleteHero") ||
+      doc.querySelector('[data-input-id="address-search"]');
 
-    if (!trigger) return;
+    const postcodeEl = doc.querySelector('[data-input-id="postal-code-result"]');
+    const bedsEl = doc.querySelector("[data-rooms-input]");
 
-    setTimeout(() => {
-      const addressEl =
-        doc.querySelector("#autocompleteHero") ||
-        doc.querySelector('[data-input-id="address-search"]');
+    const fullAddress = getValue(addressEl);
+    const postcode = getValue(postcodeEl);
+    const beds = getBedsValue(bedsEl);
 
-      const postcodeEl = doc.querySelector('[data-input-id="postal-code-result"]');
-      const bedsEl = doc.querySelector("[data-rooms-input]");
+    if (!postcode || !beds) {
+      showNoResultsState(doc, fullAddress || postcode);
+      return;
+    }
 
-      const fullAddress = getValue(addressEl);
-      const postcode = getValue(postcodeEl);
-      const beds = getBedsValue(bedsEl);
+    const leadstart = (
+      new URL(doc.location?.href || location.href).searchParams.get("sourcepath") || ""
+    ).trim();
 
-      if (!postcode || !beds) {
-        showNoResultsState(doc, fullAddress || postcode);
-        return;
-      }
+    const body = buildRequestBody({
+      fullAddress,
+      postcode,
+      beds,
+      utm: getUTMFromURL(location.href)
+    });
 
-      const leadstart = (
-        new URL(doc.location?.href || location.href).searchParams.get("sourcepath") || ""
-      ).trim();
-
-      const body = buildRequestBody({
-        fullAddress,
-        postcode,
-        beds,
-        utm: getUTMFromURL(location.href)
-      });
-
-      fetch("https://valuation.staymo.com/smarthost-estimate.php", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded"
-        },
-        body
+    fetch("https://valuation.staymo.com/smarthost-estimate.php", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
       })
-        .then((r) => {
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return r.json();
-        })
-        .then((response) => {
-          if (!isValidEstimate(response)) {
-            showNoResultsState(doc, response.show_address || fullAddress || postcode);
-            return;
-          }
+      .then((response) => {
+        if (!isValidEstimate(response)) {
+          showNoResultsState(doc, response.show_address || fullAddress || postcode);
+          return;
+        }
 
-          applyOutputs(doc, {
-            response,
-            fullAddress,
-            postcode,
-            beds,
-            leadstart
-          });
-
-          goTo(doc, "result");
-
-          drawChartWhenVisible(
-            doc,
-            response.minimum,
-            response.maximum,
-            response.ll_estimate
-          );
-        })
-        .catch(() => {
-          showNoResultsState(doc, fullAddress || postcode);
+        applyOutputs(doc, {
+          response,
+          fullAddress,
+          postcode,
+          beds,
+          leadstart
         });
-    }, 0);
-  });
+
+        goTo(doc, estimateFirst ? "estimate" : "result");
+
+        drawChartWhenVisible(
+          doc,
+          response.minimum,
+          response.maximum,
+          response.ll_estimate
+        );
+      })
+      .catch(() => {
+        showNoResultsState(doc, fullAddress || postcode);
+      });
+  }
+
+  function onClick(e) {
+    if (!e.target.closest("[start-ready-button]")) return;
+    setTimeout(() => run(false), 0);
+  }
+  const onAddress = () => run(true);
+
+  doc.addEventListener("click", onClick);
+  window.addEventListener("staymo:address-ready", onAddress);
+
+  return function destroy() {
+    doc.removeEventListener("click", onClick);
+    window.removeEventListener("staymo:address-ready", onAddress);
+    stopChartWait();
+  };
 }
 
 if (typeof window !== "undefined") {
