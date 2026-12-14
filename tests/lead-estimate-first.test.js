@@ -184,6 +184,39 @@ describe("the enquiry on the email step", () => {
     expect(fields(0).send_estimate_email).toBe("true");
   });
 
+  it("carries the estimate's figures from chart.js, with the last estimate's min and max", async () => {
+    const calls = [];
+    window.estimateLetterFields = (min, max) => (calls.push([min, max]), { est_avg_month: "4000", est_best_month: "July" });
+    destroy = initLead();
+    window.dispatchEvent(new CustomEvent("staymo:estimate-ready", { detail: { response: { minimum: "2483", maximum: "4034" } } }));
+    click("[start-email-button]");
+    await flush();
+    expect(calls).toEqual([["2483", "4034"]]);
+    expect(fields(0)).toMatchObject({ est_avg_month: "4000", est_best_month: "July", email: "anna@example.com" });
+    delete window.estimateLetterFields;
+  });
+
+  it("no figures without an estimate or without chart.js, and a throw sends the enquiry anyway", async () => {
+    window.estimateLetterFields = () => ({ est_avg_month: "4000" });
+    destroy = initLead();
+    click("[start-email-button]");
+    await flush();
+    expect(fields(0)).not.toHaveProperty("est_avg_month");
+    destroy();
+    window.estimateLetterFields = () => {
+      throw new Error("boom");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    destroy = initLead();
+    window.dispatchEvent(new CustomEvent("staymo:estimate-ready", { detail: { response: { minimum: 1, maximum: 2 } } }));
+    fixture({ email: "ben@example.com" });
+    click("[start-email-button]");
+    await flush();
+    expect(fields(1).email).toBe("ben@example.com");
+    expect(fields(1)).not.toHaveProperty("est_avg_month");
+    delete window.estimateLetterFields;
+  });
+
   it("no letter flag when the line is hidden", async () => {
     fixture({ letter: '<p class="w-condition-invisible" data-estimate-letter="send_estimate_email">x</p>' });
     destroy = initLead();

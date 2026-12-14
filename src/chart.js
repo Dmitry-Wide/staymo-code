@@ -172,6 +172,46 @@ export function stats(months, rates) {
   };
 }
 
+// The estimate letter's figures (decision 11, 2026-12-14), as HubSpot contact properties: the same
+// months, tiles and table as the result screen, so the letter cannot disagree with the page. Months
+// run January..December; the fee rows are the average month, the net being what is left after the
+// three deductions so the letter's column adds up. Every value is a string: integers, months as text.
+export function letterFields(min, max, rates = FEES) {
+  const mx = clean(max);
+  if (!mx) return {};
+  const months = generateMonths(clean(min), mx, 0);
+  const table = breakdown(months, rates);
+  const s = stats(months, rates);
+  const out = {
+    est_avg_month: Math.round(table.annual.rental / 12),
+    est_avg_occupancy: s.occupancy,
+    est_avg_nightly: s.nightly,
+  };
+  table.months.forEach((m, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    out[`est_m${n}_income`] = m.rental;
+    out[`est_m${n}_occupancy`] = months[i].rate;
+  });
+  let best = 0, low = 0;
+  table.months.forEach((m, i) => {
+    if (m.rental > table.months[best].rental) best = i;
+    if (m.rental < table.months[low].rental) low = i;
+  });
+  for (const [key, i] of [["best", best], ["low", low]]) {
+    out[`est_${key}_month`] = table.months[i].full;
+    out[`est_${key}_income`] = table.months[i].rental;
+    out[`est_${key}_occupancy`] = months[i].rate;
+  }
+  const avg = (row) => Math.round(table.annual[row] / 12);
+  out.est_fee_rental = out.est_avg_month;
+  out.est_fee_platform = avg("platform");
+  out.est_fee_staymo = avg("staymo");
+  out.est_fee_vat = avg("vat");
+  out.est_fee_net = out.est_fee_rental - out.est_fee_platform - out.est_fee_staymo - out.est_fee_vat;
+  for (const k in out) out[k] = String(out[k]);
+  return out;
+}
+
 // Spelled out in full for the contract generator, like ROWS.
 const STATS = {
   net: '[data-stat="net"]',
@@ -400,5 +440,11 @@ if (typeof window !== "undefined") {
     initStats(document.querySelector("[data-stats]"), { min, max, rates: table ? feeRates(table) : undefined });
     initTabs(document.querySelector("[data-tabs]"));
     return drawn;
+  };
+  // lead.js asks for the letter's figures on the email step, before the result screen is drawn;
+  // the rates are the table's, as on that screen.
+  window.estimateLetterFields = function (min, max) {
+    const table = document.querySelector('[data-breakdown="table"]');
+    return letterFields(min, max, table ? feeRates(table) : undefined);
   };
 }

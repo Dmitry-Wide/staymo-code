@@ -9,6 +9,7 @@ import {
   breakdown,
   initBreakdown,
   stats,
+  letterFields,
   initStats,
   initTabs,
   initEarningsChart,
@@ -806,5 +807,51 @@ describe("initEarningsChart", () => {
     window.initChart(5880, 9555);
     expect([...table.querySelectorAll('[data-breakdown="xlabel"]')].map((l) => l.textContent))
       .toEqual(all(root, "xlabel").map((l) => l.textContent));
+  });
+});
+
+describe("letterFields", () => {
+  const f = letterFields(5880, 9555, RATES);
+
+  it("12 months January..December, as the bars draw them", () => {
+    const bars = breakdown(generateMonths(5880, 9555, 0), RATES).months;
+    bars.forEach((m, i) => {
+      const n = String(i + 1).padStart(2, "0");
+      expect(f[`est_m${n}_income`]).toBe(String(m.rental));
+    });
+    expect(f.est_m01_income).toBe("5880");
+    expect(f.est_m07_income).toBe("9555");
+    expect(f.est_m01_occupancy).toBe("72");
+    expect(f.est_m12_occupancy).toBe("96");
+  });
+
+  it("averages are the tiles' figures; best and quietest months by income", () => {
+    const s = stats(generateMonths(5880, 9555), RATES);
+    expect(f.est_avg_occupancy).toBe(String(s.occupancy));
+    expect(f.est_avg_nightly).toBe(String(s.nightly));
+    expect(f).toMatchObject({ est_best_month: "July", est_best_income: "9555", est_best_occupancy: "98",
+      est_low_month: "January", est_low_income: "5880", est_low_occupancy: "72" });
+  });
+
+  it("the average month's fees add up to its net", () => {
+    const n = (k) => Number(f[k]);
+    expect(n("est_fee_rental")).toBe(n("est_avg_month"));
+    expect(n("est_fee_rental") - n("est_fee_platform") - n("est_fee_staymo") - n("est_fee_vat")).toBe(n("est_fee_net"));
+    const annual = breakdown(generateMonths(5880, 9555), RATES).annual;
+    expect(Math.abs(n("est_fee_net") - annual.net / 12)).toBeLessThan(2);
+    expect(n("est_fee_platform")).toBe(Math.round(annual.platform / 12));
+  });
+
+  it("all strings of whole numbers or month names; no estimate → nothing", () => {
+    expect(Object.keys(f)).toHaveLength(3 + 24 + 6 + 5);
+    for (const [k, v] of Object.entries(f)) expect(v).toMatch(k.endsWith("_month") && !k.startsWith("est_avg") ? /^[A-Z][a-z]+$/ : /^-?\d+$/);
+    expect(letterFields(0, 0)).toEqual({});
+    expect(letterFields("abc", "Infinity")).toEqual({});
+  });
+
+  it("window.estimateLetterFields uses the table's rates", () => {
+    const root = tableFixture({ rates: { staymo: "0.2" } });
+    expect(window.estimateLetterFields(5880, 9555)).toEqual(letterFields(5880, 9555, { platform: 0.15, staymo: 0.2, vat: 0.2 }));
+    root.remove();
   });
 });
