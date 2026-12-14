@@ -45,7 +45,11 @@
    them. The Webflow form is submitted once, after the first enquiry settles. The same
    email + address + estimate again (Back and forward) is not re-sent.
    Letter switch (decision 2): a visible [data-estimate-letter="<HubSpot property>"] adds
-   that property = "true" to the enquiry; hidden, or no property name yet → nothing added. */
+   that property = "true" to the enquiry; hidden, or no property name yet → nothing added.
+   Letter figures (decision 11, 2026-12-14): the email-step enquiry also carries the estimate's
+   figures, est_avg_month … est_fee_net, from chart.js window.estimateLetterFields(min, max) with
+   the min/max of the last staymo:estimate-ready (detail.response). No chart.js or no estimate →
+   no figures. Every est_* property must exist on the HubSpot form, or it rejects the enquiry. */
 
 export const HS_ENDPOINT =
   "https://api.hsforms.com/submissions/v3/integration/submit/27197787/bb8a49ad-059b-4f04-a8dd-0a1b743fb9e6";
@@ -480,6 +484,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
   const root = doc.documentElement;
   let alive = true;
   let flow = newFlow();
+  let range = null; // { min, max } of the last estimate
 
   function newFlow() {
     // sent: signature of the last enquiry; queue: submissions one at a time.
@@ -549,7 +554,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
       rental_estimation: estimate,
       ...readChoices(doc),
       ...readSourceParams(win.location?.search || ""),
-      extra: readLetterFlag(doc, win),
+      extra: { ...readFigures(), ...readLetterFlag(doc, win) },
     };
     const sig = JSON.stringify([lead.email, lead.property_address, lead.zip, lead.property_bedrooms, estimate]);
     if (sig === f.sent) return;
@@ -557,6 +562,21 @@ function initEstimateFirst(doc, { win, delays, cap }) {
     f.email = lead.email;
     f.choices = JSON.stringify([lead.email, readChoices(doc)]);
     enqueue(f, lead, { first: true });
+  }
+
+  function readFigures() {
+    if (!range || typeof win.estimateLetterFields !== "function") return {};
+    try {
+      return win.estimateLetterFields(range.min, range.max) || {};
+    } catch (e) {
+      console.error("[lead] estimate figures failed", e);
+      return {};
+    }
+  }
+
+  function onEstimate(e) {
+    const r = e?.detail?.response;
+    range = r ? { min: r.minimum, max: r.maximum } : null;
   }
 
   function onAnswers() {
@@ -626,11 +646,13 @@ function initEstimateFirst(doc, { win, delays, cap }) {
 
   doc.addEventListener("click", onClick);
   win.addEventListener("staymo:answers", onAnswers);
+  win.addEventListener("staymo:estimate-ready", onEstimate);
 
   return function destroy() {
     alive = false;
     doc.removeEventListener("click", onClick);
     win.removeEventListener("staymo:answers", onAnswers);
+    win.removeEventListener("staymo:estimate-ready", onEstimate);
     const fn = current;
     delete win.estGoTo;
     if (fn !== undefined) win.estGoTo = fn;
