@@ -172,20 +172,26 @@ export function stats(months, rates) {
   };
 }
 
-// The estimate letter's figures (decision 11, 2026-12-14), as HubSpot contact properties: the same
-// months, tiles and table as the result screen, so the letter cannot disagree with the page. Months
-// run January..December; the fee rows are the average month, the net being what is left after the
-// three deductions so the letter's column adds up. Every value is a string: integers, months as text.
-export function letterFields(min, max, rates = FEES) {
+// The estimate letter's figures (decision 11, 2026-12-14), as HubSpot contact properties, so the letter
+// cannot disagree with the page. Months, best and quietest month: the bars (January..December). The
+// three tiles: the result screen's, which valuation.js writes from the valuation answer — average month
+// annual / 12, occupancy as answered (none → 84), a night = month / (30 × occupancy); no annual → the
+// bars' average month (2026-12-15: the letter had 88% from the bars where the page showed 84%). The fee
+// rows: that average month and its three deductions, so the column adds up. Every value is a string:
+// whole numbers, months as text.
+export function letterFields(min, max, rates = FEES, answer = {}) {
   const mx = clean(max);
   if (!mx) return {};
   const months = generateMonths(clean(min), mx, 0);
   const table = breakdown(months, rates);
-  const s = stats(months, rates);
+  const num = (v) => Number(String(v ?? "").replace(/[^0-9.]/g, "")) || 0; // as valuation.js reads it
+  const occupancy = num(answer?.occupancy || "84");
+  const annual = num(answer?.annual);
+  const month = Math.round(annual ? annual / 12 : table.annual.rental / 12);
   const out = {
-    est_avg_month: Math.round(table.annual.rental / 12),
-    est_avg_occupancy: s.occupancy,
-    est_avg_nightly: s.nightly,
+    est_avg_month: month,
+    est_avg_occupancy: Math.round(occupancy),
+    est_avg_nightly: occupancy ? Math.round(month / (30 * (occupancy / 100))) : 0,
   };
   table.months.forEach((m, i) => {
     const n = String(i + 1).padStart(2, "0");
@@ -202,12 +208,12 @@ export function letterFields(min, max, rates = FEES) {
     out[`est_${key}_income`] = table.months[i].rental;
     out[`est_${key}_occupancy`] = months[i].rate;
   }
-  const avg = (row) => Math.round(table.annual[row] / 12);
-  out.est_fee_rental = out.est_avg_month;
-  out.est_fee_platform = avg("platform");
-  out.est_fee_staymo = avg("staymo");
-  out.est_fee_vat = avg("vat");
-  out.est_fee_net = out.est_fee_rental - out.est_fee_platform - out.est_fee_staymo - out.est_fee_vat;
+  const [platform, staymo, vat] = deductions(month, rates);
+  out.est_fee_rental = month;
+  out.est_fee_platform = platform;
+  out.est_fee_staymo = staymo;
+  out.est_fee_vat = vat;
+  out.est_fee_net = month - platform - staymo - vat;
   for (const k in out) out[k] = String(out[k]);
   return out;
 }
@@ -441,10 +447,10 @@ if (typeof window !== "undefined") {
     initTabs(document.querySelector("[data-tabs]"));
     return drawn;
   };
-  // lead.js asks for the letter's figures on the email step, before the result screen is drawn;
-  // the rates are the table's, as on that screen.
-  window.estimateLetterFields = function (min, max) {
+  // lead.js asks for the letter's figures on the email step, before the result screen is drawn,
+  // with the valuation answer's annual and occupancy; the rates are the table's, as on that screen.
+  window.estimateLetterFields = function (min, max, answer) {
     const table = document.querySelector('[data-breakdown="table"]');
-    return letterFields(min, max, table ? feeRates(table) : undefined);
+    return letterFields(min, max, table ? feeRates(table) : undefined, answer);
   };
 }

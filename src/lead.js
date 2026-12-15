@@ -47,9 +47,12 @@
    Letter switch (decision 2): a visible [data-estimate-letter="<HubSpot property>"] adds
    that property = "true" to the enquiry; hidden, or no property name yet → nothing added.
    Letter figures (decision 11, 2026-12-14): the email-step enquiry also carries the estimate's
-   figures, est_avg_month … est_fee_net, from chart.js window.estimateLetterFields(min, max) with
-   the min/max of the last staymo:estimate-ready (detail.response). No chart.js or no estimate →
-   no figures. Every est_* property must exist on the HubSpot form, or it rejects the enquiry. */
+   figures, est_avg_month … est_fee_net, from chart.js window.estimateLetterFields(min, max, answer)
+   with the minimum, maximum, annual and occupancy of the last staymo:estimate-ready
+   (detail.response) since the last [start-restart]. No chart.js or no estimate → no figures, and
+   then no letter flag either: HubSpot would write the letter from the contact's older figures
+   (2026-12-15). The figures are part of the "same enquiry" check, so a new estimate is sent again.
+   Every est_* property must exist on the HubSpot form, or it rejects the enquiry. */
 
 export const HS_ENDPOINT =
   "https://api.hsforms.com/submissions/v3/integration/submit/27197787/bb8a49ad-059b-4f04-a8dd-0a1b743fb9e6";
@@ -484,7 +487,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
   const root = doc.documentElement;
   let alive = true;
   let flow = newFlow();
-  let range = null; // { min, max } of the last estimate
+  let range = null; // { min, max, annual, occupancy } of the last estimate
 
   function newFlow() {
     // sent: signature of the last enquiry; queue: submissions one at a time.
@@ -544,6 +547,9 @@ function initEstimateFirst(doc, { win, delays, cap }) {
     const all = readLead(doc, win);
     if (!isEmailLike(all.email)) return;
     const estimate = readAnyEstimate(doc);
+    const figures = readFigures();
+    // The letter only with this pass's range and figures, never on the contact's older ones.
+    const letter = estimate && Object.keys(figures).length ? readLetterFlag(doc, win) : {};
     const lead = {
       email: all.email,
       lead_start: all.lead_start,
@@ -554,9 +560,9 @@ function initEstimateFirst(doc, { win, delays, cap }) {
       rental_estimation: estimate,
       ...readChoices(doc),
       ...readSourceParams(win.location?.search || ""),
-      extra: { ...readFigures(), ...readLetterFlag(doc, win) },
+      extra: { ...figures, ...letter },
     };
-    const sig = JSON.stringify([lead.email, lead.property_address, lead.zip, lead.property_bedrooms, estimate]);
+    const sig = JSON.stringify([lead.email, lead.property_address, lead.zip, lead.property_bedrooms, estimate, figures]);
     if (sig === f.sent) return;
     f.sent = sig;
     f.email = lead.email;
@@ -567,7 +573,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
   function readFigures() {
     if (!range || typeof win.estimateLetterFields !== "function") return {};
     try {
-      return win.estimateLetterFields(range.min, range.max) || {};
+      return win.estimateLetterFields(range.min, range.max, { annual: range.annual, occupancy: range.occupancy }) || {};
     } catch (e) {
       console.error("[lead] estimate figures failed", e);
       return {};
@@ -576,7 +582,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
 
   function onEstimate(e) {
     const r = e?.detail?.response;
-    range = r ? { min: r.minimum, max: r.maximum } : null;
+    range = r ? { min: r.minimum, max: r.maximum, annual: r.annual, occupancy: r.occupancy } : null;
   }
 
   function onAnswers() {
@@ -608,6 +614,7 @@ function initEstimateFirst(doc, { win, delays, cap }) {
     if (t.closest("[start-call-button]")) return onCall();
     if (t.closest("[start-restart]")) {
       flow = newFlow();
+      range = null;
       setState(null);
       return;
     }
