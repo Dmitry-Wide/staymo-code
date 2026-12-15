@@ -825,21 +825,38 @@ describe("letterFields", () => {
     expect(f.est_m12_occupancy).toBe("96");
   });
 
-  it("averages are the tiles' figures; best and quietest months by income", () => {
-    const s = stats(generateMonths(5880, 9555), RATES);
-    expect(f.est_avg_occupancy).toBe(String(s.occupancy));
-    expect(f.est_avg_nightly).toBe(String(s.nightly));
+  it("best and quietest months by income, from the bars", () => {
     expect(f).toMatchObject({ est_best_month: "July", est_best_income: "9555", est_best_occupancy: "98",
       est_low_month: "January", est_low_income: "5880", est_low_occupancy: "72" });
   });
 
-  it("the average month's fees add up to its net", () => {
-    const n = (k) => Number(f[k]);
-    expect(n("est_fee_rental")).toBe(n("est_avg_month"));
-    expect(n("est_fee_rental") - n("est_fee_platform") - n("est_fee_staymo") - n("est_fee_vat")).toBe(n("est_fee_net"));
+  it("the tiles are the result screen's: annual / 12, the answer's occupancy, month over its nights", () => {
+    // London SW11, 1 bedroom (2026-12-15): the page showed £4,533, 84%, £180 a night.
+    const g = letterFields(3453, 5612, RATES, { annual: "54396", occupancy: "84" });
+    expect(g).toMatchObject({ est_avg_month: "4533", est_avg_occupancy: "84", est_avg_nightly: "180" });
+    // The bars stay as they were: the same months as without the answer.
+    const bars = letterFields(3453, 5612, RATES);
+    for (const k in g) if (/^est_(m\d\d|best|low)_/.test(k)) expect(g[k]).toBe(bars[k]);
+    // No occupancy in the answer → 84, as valuation.js shows it.
+    expect(letterFields(3453, 5612, RATES, { annual: 54396 }).est_avg_occupancy).toBe("84");
+  });
+
+  it("no annual in the answer: the bars' average month, 84% occupancy", () => {
     const annual = breakdown(generateMonths(5880, 9555), RATES).annual;
-    expect(Math.abs(n("est_fee_net") - annual.net / 12)).toBeLessThan(2);
-    expect(n("est_fee_platform")).toBe(Math.round(annual.platform / 12));
+    const month = Math.round(annual.rental / 12);
+    expect(f).toMatchObject({ est_avg_month: String(month), est_avg_occupancy: "84",
+      est_avg_nightly: String(Math.round(month / (30 * 0.84))) });
+  });
+
+  it("the fee rows are the average month and its deductions, adding up to its net", () => {
+    for (const g of [f, letterFields(3453, 5612, RATES, { annual: 54396, occupancy: "84" })]) {
+      const n = (k) => Number(g[k]);
+      expect(n("est_fee_rental")).toBe(n("est_avg_month"));
+      expect(n("est_fee_platform")).toBe(Math.round(n("est_fee_rental") * 0.15));
+      expect(n("est_fee_rental") - n("est_fee_platform") - n("est_fee_staymo") - n("est_fee_vat")).toBe(n("est_fee_net"));
+      const model = n("est_fee_rental") * 0.85 * (1 - 0.14 * 1.2);
+      expect(Math.abs(n("est_fee_net") - model)).toBeLessThan(1);
+    }
   });
 
   it("all strings of whole numbers or month names; no estimate → nothing", () => {
@@ -849,9 +866,12 @@ describe("letterFields", () => {
     expect(letterFields("abc", "Infinity")).toEqual({});
   });
 
-  it("window.estimateLetterFields uses the table's rates", () => {
+  it("window.estimateLetterFields uses the table's rates and passes the answer on", () => {
     const root = tableFixture({ rates: { staymo: "0.2" } });
     expect(window.estimateLetterFields(5880, 9555)).toEqual(letterFields(5880, 9555, { platform: 0.15, staymo: 0.2, vat: 0.2 }));
+    const answer = { annual: 90000, occupancy: "80" };
+    expect(window.estimateLetterFields(5880, 9555, answer))
+      .toEqual(letterFields(5880, 9555, { platform: 0.15, staymo: 0.2, vat: 0.2 }, answer));
     root.remove();
   });
 });
