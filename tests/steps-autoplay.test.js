@@ -75,9 +75,9 @@ const scale = (bar) => {
   return m ? +m[1] : NaN;
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const mouse = (root, type) => {
-  const e = new window.PointerEvent(type, { pointerType: "mouse" });
-  root.dispatchEvent(e);
+const mouse = (el, type) => {
+  const e = new window.PointerEvent(type, { pointerType: "mouse", bubbles: type === "pointerover" });
+  el.dispatchEvent(e);
 };
 
 let win;
@@ -295,12 +295,12 @@ describe("click and keys", () => {
 });
 
 describe("pause", () => {
-  it("mouse over the root freezes the bar; leaving resumes where it was", () => {
+  it("mouse over a step freezes the bar; leaving the root resumes where it was", () => {
     const { root, items, bars } = home();
     initStepsAutoplay(document, win);
     win.tick(0);
     win.run(0, 3500);
-    mouse(root, "pointerenter");
+    mouse(items[0].querySelector("h3"), "pointerover");
     expect(win.pending()).toBe(0);
     win.run(3500, 20000);
     expect(scale(bars[0])).toBeCloseTo(0.5, 5);
@@ -311,12 +311,29 @@ describe("pause", () => {
     expect(scale(bars[0])).toBeCloseTo(0.75, 5);
   });
 
+  it("mouse over a photo does not pause; moving from a step to a photo resumes", () => {
+    const { items, bars, pics } = home();
+    initStepsAutoplay(document, win);
+    win.tick(0);
+    mouse(pics[0], "pointerover");
+    win.run(0, 1750);
+    expect(scale(bars[0])).toBeCloseTo(0.25, 5);
+    mouse(items[0], "pointerover");
+    expect(win.pending()).toBe(0);
+    win.run(1750, 20000);
+    expect(scale(bars[0])).toBeCloseTo(0.25, 5);
+    mouse(pics[0], "pointerover");
+    win.tick(20000); // first frame after resume only starts timing
+    win.run(20000, 21750);
+    expect(scale(bars[0])).toBeCloseTo(0.5, 5);
+  });
+
   it("touch and pen pointers do not pause", () => {
-    const { root, bars } = home();
+    const { items, bars } = home();
     initStepsAutoplay(document, win);
     win.tick(0);
     for (const pointerType of ["touch", "pen"])
-      root.dispatchEvent(new window.PointerEvent("pointerenter", { pointerType }));
+      items[0].dispatchEvent(new window.PointerEvent("pointerover", { pointerType, bubbles: true }));
     win.run(0, 3500);
     expect(scale(bars[0])).toBeCloseTo(0.5, 5);
   });
@@ -325,7 +342,7 @@ describe("pause", () => {
     const { root, items, bars } = home();
     initStepsAutoplay(document, win);
     win.tick(0);
-    mouse(root, "pointerenter");
+    mouse(items[0], "pointerover");
     items[1].click();
     expect(activeIdx(items)).toBe(1);
     expect(win.pending()).toBe(0);

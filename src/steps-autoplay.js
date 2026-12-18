@@ -44,7 +44,8 @@
      reach the step. Keyboard focus landing on a control inside a closed step
      opens that step.
      Paused (the bar freezes, resumes where it was): while a mouse pointer is
-     over the root (pointerType "mouse"; touch and pen do not pause), while the
+     over one of the steps ([data-steps-item]; not the photos or the rest of
+     the root; pointerType "mouse", touch and pen do not pause), while the
      root is off screen (IntersectionObserver), while the tab is hidden, and
      while focus inside the root is on a text field or came from the keyboard
      (:focus-visible) — typing an address must not be cut off by the next
@@ -183,9 +184,9 @@ function setup(root, win, doc) {
     pick(i);
   });
 
-  root.addEventListener("pointerenter", (e) => {
+  root.addEventListener("pointerover", (e) => {
     if (e.pointerType !== "mouse") return;
-    pause.hover = true;
+    pause.hover = items.some((it) => it.contains(e.target));
     sync();
   });
   root.addEventListener("pointerleave", () => {
