@@ -10,6 +10,8 @@ import {
   hasStartPrefill,
   initStepper,
   keyboardButton,
+  isCovered,
+  READY_GUARD_MS,
 } from "../src/engine.js";
 
 describe("isValidEmail", () => {
@@ -224,6 +226,7 @@ describe("initStepper — funnel flow", () => {
     stepEl(2).querySelector('input[type="radio"]').click();
     vi.advanceTimersByTime(200);
     fillContact();
+    vi.advanceTimersByTime(READY_GUARD_MS);
     document.querySelector("[start-ready-button]").click();
     window.estGoTo("result");
     window.estGoTo("result"); // same screen again -> no duplicate
@@ -325,6 +328,7 @@ describe("initStepper — funnel flow", () => {
     expect(stepActive(5)).toBe(true);
     expect(width()).toBe("100%");
     fillContact();
+    vi.advanceTimersByTime(READY_GUARD_MS);
     document.querySelector("[start-ready-button]").click();
     expect(active("[start-loading]")).toBe(true);
   });
@@ -334,6 +338,7 @@ describe("initStepper — funnel flow", () => {
     initStepper();
     window.estGoTo(3);
     fillContact();
+    vi.advanceTimersByTime(READY_GUARD_MS);
     document.querySelector("[start-ready-button]").click();
     expect(active("[start-loading]")).toBe(true);
     expect(active("[start-frame]")).toBe(false);
@@ -352,6 +357,7 @@ describe("initStepper — funnel flow", () => {
     funnelFixture();
     initStepper();
     window.estGoTo(3);
+    vi.advanceTimersByTime(READY_GUARD_MS);
     document.querySelector("[start-ready-button]").click();
     expect(active("[start-loading]")).toBe(false);
     expect(stepActive(3)).toBe(true);
@@ -468,5 +474,143 @@ describe("keyboard access for div buttons", () => {
     window.estGoTo("result");
     key(document.querySelector("[start-restart]"), "Enter");
     expect(stepActive(0)).toBe(true);
+  });
+});
+
+describe("isCovered", () => {
+  it("covers inner London areas, whatever the postcode's shape", () => {
+    for (const p of ["SW1V 1LW", "sw1v1lw", "E14", "e1 6an", "EC1A 1BB", "WC2N 5DU", "N1 9GU", "NW1", "SE1", "W1K 1AA"]) {
+      expect(isCovered(p), p).toBe(true);
+    }
+  });
+  it("covers the listed districts only, not their neighbours", () => {
+    for (const p of ["EN3 4AA", "TW8 0AA", "HA9 0AA", "SL4", "GL5 1AA"]) expect(isCovered(p), p).toBe(true);
+    for (const p of ["EN1 1AA", "TW1 1AA", "HA1 1AA", "SL1", "GL50 1AA", "CR0 1AA", "M1 1AE", "BR1", "WD6 1AA", "NG1 1AA"]) {
+      expect(isCovered(p), p).toBe(false);
+    }
+  });
+  it("leaves anything that is not a postcode to the service", () => {
+    for (const p of ["", null, undefined, "London", "12345", "Test Street 5"]) expect(isCovered(p)).toBe(true);
+  });
+});
+
+describe("coverage, failure screen, field errors, tap guard", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    window.history.pushState({}, "", "/");
+    document.documentElement.classList.remove("est-prefill", "est-ready");
+  });
+
+  function newMarkup() {
+    funnelFixture();
+    document.querySelector("[start-noresults]").innerHTML = '<span data-output="address"></span><div start-restart></div>';
+    document.body.insertAdjacentHTML("beforeend", "<div start-failed><div start-retry></div></div>");
+    const contact = stepEl(3);
+    for (const k of ["full-name", "email", "email-format", "phone", "phone-format", "consent"]) {
+      contact.insertAdjacentHTML("beforeend", `<div start-field-error="${k}"></div>`);
+    }
+  }
+  const put = (postcode) => {
+    fillAddress();
+    document.querySelector('[data-input-id="address-search"]').value = "1 High Street, Croydon";
+    document.querySelector('[data-input-id="postal-code-result"]').value = postcode;
+  };
+  const errors = () =>
+    [...document.querySelectorAll("[start-field-error].is-active")].map((e) => e.getAttribute("start-field-error"));
+  const press = () => document.querySelector("[start-ready-button]").click();
+  const set = (key, value) => {
+    const el = document.querySelector(`[data-input="${key}"]`);
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const atContact = () => {
+    initStepper();
+    window.estGoTo(3);
+    vi.advanceTimersByTime(READY_GUARD_MS);
+  };
+
+  it("an address outside the zone is refused at once, with the address shown", () => {
+    newMarkup();
+    put("CR0 1AA");
+    initStepper();
+    document.querySelector("[start-start-button]").click();
+    expect(active("[start-noresults]")).toBe(true);
+    expect(active("[start-frame]")).toBe(false);
+    expect(document.querySelector('[start-noresults] [data-output="address"]').textContent).toBe("1 High Street, Croydon");
+    document.querySelector("[start-restart]").click();
+    expect(stepActive(0)).toBe(true);
+  });
+
+  it("an address outside the zone in the link is refused at once too", () => {
+    newMarkup();
+    window.history.pushState({}, "", "/?address=1+High+Street&postal-code=CR0+1AA&beds=2");
+    document.documentElement.classList.add("est-prefill");
+    initStepper();
+    expect(active("[start-noresults]")).toBe(true);
+    expect(active("[start-frame]")).toBe(false);
+    expect(document.querySelector('[start-noresults] [data-output="address"]').textContent).toBe("1 High Street");
+  });
+
+  it("a covered address without an estimate shows the failure screen; Try again keeps the contacts", () => {
+    newMarkup();
+    put("SW1V 1AE");
+    atContact();
+    fillContact();
+    press();
+    expect(active("[start-loading]")).toBe(true);
+    window.estGoTo("noresults");
+    expect(active("[start-failed]")).toBe(true);
+    expect(active("[start-noresults]")).toBe(false);
+    document.querySelector("[start-retry]").click();
+    expect(stepActive(3)).toBe(true);
+    expect(active("[start-failed]")).toBe(false);
+    expect(document.querySelector('[data-input="email"]').value).toBe("jane@x.io");
+  });
+
+  it("each field shows its own error, nothing else", () => {
+    newMarkup();
+    atContact();
+    press();
+    expect(errors()).toEqual(["full-name", "email", "phone", "consent"]);
+    expect(stepEl(3).querySelector("[start-step-error]").classList.contains("is-active")).toBe(false);
+    set("full-name", "Jane Doe");
+    set("email", "jane@");
+    set("phone", "0770");
+    document.querySelector('[data-input="consent"]').checked = true;
+    press();
+    expect(errors()).toEqual(["email-format", "phone-format"]);
+    expect(active("[start-loading]")).toBe(false);
+  });
+
+  it("editing a field clears only its own error", () => {
+    newMarkup();
+    atContact();
+    press();
+    set("email", "j");
+    expect(errors()).toEqual(["full-name", "phone", "consent"]);
+    expect(document.querySelector('[data-input="email"]').getAttribute("data-invalid")).toBe(null);
+    const consent = document.querySelector('[data-input="consent"]');
+    consent.checked = true;
+    consent.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(errors()).toEqual(["full-name", "phone"]);
+  });
+
+  it("a press right after the contact step appears does nothing: no errors, no request", () => {
+    newMarkup();
+    initStepper();
+    const later = vi.fn();
+    document.querySelector("[start-ready-button]").addEventListener("click", later);
+    window.estGoTo(3);
+    fillContact();
+    vi.advanceTimersByTime(READY_GUARD_MS - 1);
+    press();
+    expect(later).not.toHaveBeenCalled();
+    expect(errors()).toEqual([]);
+    expect(active("[start-loading]")).toBe(false);
+    vi.advanceTimersByTime(1);
+    press();
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(active("[start-loading]")).toBe(true);
   });
 });
