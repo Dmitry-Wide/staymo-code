@@ -55,6 +55,14 @@ describe("initFocusRing", () => {
     }
   });
 
+  it("judges contrast by the brand #5d53aa: 2.9:1 on lilac is not enough", () => {
+    const a = section('data-bg="rgb(176, 168, 224)"');
+    keyboard();
+    focusIn(a);
+    expect(ring(a)).toBe("#fff");
+    expect(a.hasAttribute("data-focus-photo")).toBe(true);
+  });
+
   it("puts the ring on the .c-button__wrap around the link", () => {
     const a = section(
       'data-bg="rgb(0, 109, 78)"',

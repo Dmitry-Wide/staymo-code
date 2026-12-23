@@ -5,7 +5,7 @@
    counter wrapper). Purple vanishes on purple or dark sections, so on focusin
    this script looks at the background behind the focused element and picks:
 
-   - brand #6938b8 contrasts ≥ 3:1 with it → nothing, the CSS default stays;
+   - brand #5d53aa contrasts ≥ 3:1 with it → nothing, the CSS default stays;
    - else white contrasts ≥ 3:1 → `--focus-ring: #fff` on the host;
    - else (a photo, or no clear colour) → white + [data-focus-photo], keyboard
      focus only and not on form fields.
@@ -36,7 +36,7 @@ function channel(c) {
 const luminance = (rgb) => 0.2126 * channel(+rgb[0]) + 0.7152 * channel(+rgb[1]) + 0.0722 * channel(+rgb[2]);
 const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
-const BRAND = luminance([105, 56, 184]); // #6938b8
+const BRAND = luminance([93, 83, 170]); // #5d53aa
 const WHITE_L = 1;
 
 // Does box `q` cover box `r` (1px slack)?
