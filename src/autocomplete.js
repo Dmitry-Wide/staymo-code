@@ -60,7 +60,7 @@ export async function geocode(request) {
 
 // --- "Choose an address from the list" hint, placed right after the input ---
 const HINT_CLASS = "staymo-addr-error";
-export const ADDR_HINT = "Choose an address from the list or enter a postcode";
+export const ADDR_HINT = "Choose an address from the list. If yours isn't there, enter your postcode.";
 export const ADDR_SERVICE_HINT = "Address lookup is temporarily unavailable. Please try again.";
 
 function injectHintStyle(doc) {
@@ -185,6 +185,9 @@ export function attachPlacesOnce(addressInput) {
   addressInput.dataset.placesAttached = "1";
   const autocomplete = new google.maps.places.Autocomplete(addressInput, {
     fields: ["address_components", "geometry"],
+    // Homes, streets, postcodes, named buildings; no business listings (a pub can still come as
+    // a building). Not "address": it drops postcodes and towers (checked with Google 2026-12-22).
+    types: ["geocode"],
     componentRestrictions: { country: ["gb"] },
   });
   autocomplete.addListener("place_changed", () => {

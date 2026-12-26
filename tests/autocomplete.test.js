@@ -514,6 +514,7 @@ describe("lazy Maps loading", () => {
     window.initAutocomplete();
     expect(addr.dataset.placesAttached).toBe("1");
     expect(Autocomplete).toHaveBeenCalledTimes(1);
+    expect(Autocomplete.mock.calls[0][1].types).toEqual(["geocode"]); // no business listings
   });
 
   // A pick can come before the lazily loaded Maps is ready for the Geocoder.

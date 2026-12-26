@@ -5,7 +5,16 @@
    on radio change / explicit Next / Back). Adding/removing a screen is an HTML-only change.
    valuation.js drives the final transitions via window.estGoTo. No GSAP dependency.
    dataLayer (no personal data; GTM wiring is Chris's): est_step {step, steps} on every shown
-   step (1-based), est_loading on a valid contact submit, est_result / est_noresults.
+   step (1-based), est_loading on a valid contact submit, est_result / est_noresults / est_failed.
+   Coverage: a postcode the estimate service has no data for (isCovered) goes from the address
+   step, or from a prefilled arrival, straight to [start-noresults]: no questions, no contacts.
+   So a covered address without an estimate is a failure, shown on [start-failed] when the page
+   has it ([start-retry] goes back to the contact step, answers kept), else on [start-noresults].
+   Contact step: with [start-field-error="<data-input>"] elements each field shows its own error
+   ("email-format" / "phone-format" for a filled but wrong value; editing the field clears it);
+   without them the one [start-step-error] shows, as before.
+   A [start-ready-button] press within READY_GUARD_MS of the contact step appearing is ignored:
+   the tap was meant for the previous screen, which moves on by itself.
 
    Estimate-first flow (on when a step holds [start-email-button]; pages without one behave
    exactly as before): address -> loading (valuation runs at once, window event
@@ -68,6 +77,25 @@ export function isValidName(v) {
   return String(v || "").trim().length >= 2;
 }
 
+// What the estimate service covers: the inner London areas whole, plus these districts.
+// Source: the service owner's list (Chris, 2026-12-22). A new district there -> add it here,
+// otherwise its visitors are turned away before the service is asked.
+const COVERED_AREAS = ["E", "EC", "N", "NW", "SE", "SW", "W", "WC"];
+const COVERED_DISTRICTS = [
+  "EN3", "HA0", "HA9", "TW8", "TW9", "TW18", "TW20", "KT10", "KT11", "KT13", "KT16",
+  "SL4", "SL5", "SL6", "SL9", "HP6", "HP10", "HP11", "GU25", "GL5", "GL10",
+];
+
+// Full ("SW1V 1LW", spaces optional) or outward-only ("E14") postcode. Anything that does not
+// read as a postcode counts as covered: the service decides, as before.
+export function isCovered(postcode) {
+  const pc = String(postcode || "").toUpperCase().replace(/\s+/g, "");
+  const m = pc.match(/^(([A-Z]{1,2})\d[A-Z\d]?)(?:\d[A-Z]{2})?$/);
+  if (!m) return true;
+  return COVERED_AREAS.includes(m[2]) || COVERED_DISTRICTS.includes(m[1]);
+}
+
+export const READY_GUARD_MS = 1000;
 export const LOADING_MIN_MS = 5000;
 export const LOADING_MIN_MS_RM = 400;
 export const PREFILL_WAIT_MS = 8000;
@@ -141,26 +169,35 @@ function setStepError(step, on) {
 // contact step: name + valid email + phone + consent. Marks invalid fields.
 export function validateContact(step) {
   if (!step) return true;
+  const get = (key) => step.querySelector(`[data-input="${key}"]`);
+  const ownErrors = !!step.querySelector("[start-field-error]");
+  const empty = (el) => !el || !String(el.value || "").trim();
+  const checks = [
+    ["full-name", (el) => (ownErrors ? !isValidName(el?.value) : empty(el))],
+    ["email", (el) => !isValidEmail(el?.value)],
+    ["phone", (el) => empty(el) || (ownErrors && !isValidPhone(el.value))],
+    ["consent", (el) => !el?.checked],
+  ];
   let ok = true;
-  const name = step.querySelector('[data-input="full-name"]');
-  const email = step.querySelector('[data-input="email"]');
-  const phone = step.querySelector('[data-input="phone"]');
-  const consent = step.querySelector('[data-input="consent"]');
-  const req = (el) => {
-    const bad = !el || !String(el.value || "").trim();
+  for (const [key, isBad] of checks) {
+    const el = get(key);
+    const bad = isBad(el);
     markInvalid(el, bad);
-    if (bad) ok = false;
-  };
-  req(name);
-  req(phone);
-  const emailBad = !email || !isValidEmail(email.value);
-  markInvalid(email, emailBad);
-  if (emailBad) ok = false;
-  const consentBad = !consent || !consent.checked;
-  markInvalid(consent, consentBad);
-  if (consentBad) ok = false;
-  setStepError(step, !ok);
+    clearFieldErrors(step, key);
+    if (!bad) continue;
+    ok = false;
+    // A filled but wrong value has its own text when the page provides one.
+    const format = `${key}-format`;
+    const wrong = key !== "consent" && !empty(el) && step.querySelector(`[start-field-error="${format}"]`);
+    setFieldError(step, wrong ? format : key, true);
+  }
+  setStepError(step, !ok && !ownErrors);
   return ok;
+}
+
+function clearFieldErrors(step, key) {
+  setFieldError(step, key, false);
+  setFieldError(step, `${key}-format`, false);
 }
 
 // Back-compat alias (previous name for the contact-step validator).
@@ -224,11 +261,13 @@ export function initStepper(doc = document) {
     loading: $("[start-loading]"),
     result: $("[start-result]"),
     noresults: $("[start-noresults]"),
+    failed: $("[start-failed]"),
   };
   const photos = Array.from(doc.querySelectorAll("[start-photo]"));
   const progressFill = $("[start-progress-fill]");
   const counter = $("[start-step-counter]");
   const dataLayer = typeof window !== "undefined" ? (window.dataLayer = window.dataLayer || []) : [];
+  const inpPostcode = $('[data-input-id="postal-code-result"]');
   let shown = null;
   const track = (key, data) => {
     if (key === shown) return;
@@ -246,6 +285,7 @@ export function initStepper(doc = document) {
   let advanceTimer = null;
   let prefillTimer = null;
   let valuating = false;
+  let contactShownAt = 0;
   // What this estimate already reported (reset on loading): no repeats on Back -> forward.
   let sent = { shown: false, email: null, answers: null };
   const settle = () => {
@@ -260,6 +300,7 @@ export function initStepper(doc = document) {
     if (n < 0 || n >= count) return;
     settle();
     const fresh = shown !== n;
+    if (fresh && n === contactIdx) contactShownAt = Date.now();
     setActive(frame, true);
     Object.values(finals).forEach((el) => setActive(el, false));
     steps.forEach((el, i) => setActive(el, i === n));
@@ -297,8 +338,17 @@ export function initStepper(doc = document) {
     estimateTimer = setTimeout(() => setStep(estimateIdx), wait);
   }
 
+  function showNoCoverage(address) {
+    doc.querySelectorAll('[start-noresults] [data-output="address"]').forEach((el) => {
+      el.textContent = address;
+    });
+    showFinal("noresults");
+  }
+
   function estGoTo(key) {
     if (key === "estimate") goEstimate();
+    // valuation.js has one key for "no estimate"; for a covered address it is a failure.
+    else if (key === "noresults" && finals.failed && isCovered(inpPostcode?.value)) showFinal("failed");
     else if (key in finals) showFinal(key);
     else setStep(Number(key));
   }
@@ -315,7 +365,10 @@ export function initStepper(doc = document) {
   // form, start past the address step so it never flashes before the auto-advance
   // (estimate-first: on the loading screen, which the address auto-click keeps).
   const prefilled = hasStartPrefill() && addressIdx >= 0;
-  if (prefilled && estimateFirst) {
+  const arrival = new URLSearchParams(prefilled ? location.search : "");
+  if (prefilled && !isCovered(arrival.get("postal-code"))) {
+    showNoCoverage(arrival.get("address"));
+  } else if (prefilled && estimateFirst) {
     showFinal("loading");
     // The address auto-click (prelead.js) never came: let the visitor submit it by hand.
     prefillTimer = setTimeout(() => {
@@ -338,7 +391,6 @@ export function initStepper(doc = document) {
     const btnStart = addressStep.querySelector("[start-start-button]");
     const inpAddress = $('[data-input-id="address-search"]');
     const inpRooms = $("[data-rooms-input]");
-    const inpPostcode = $('[data-input-id="postal-code-result"]');
     if (btnStart) {
       btnStart.addEventListener("click", async () => {
         clearTimeout(prefillTimer);
@@ -355,6 +407,10 @@ export function initStepper(doc = document) {
           }
         }
         const ok = validateStartInputs(inpAddress, inpRooms, inpPostcode);
+        if (ok && !isCovered(inpPostcode?.value)) {
+          showNoCoverage(inpAddress.value);
+          return;
+        }
         if (!estimateFirst) {
           if (ok) setStep(addressIdx + 1);
           return;
@@ -431,7 +487,7 @@ export function initStepper(doc = document) {
     const submit = contactStep.querySelector("[start-ready-button]");
     if (submit) {
       submit.addEventListener("click", (e) => {
-        if (!validateContact(contactStep)) {
+        if (Date.now() - contactShownAt < READY_GUARD_MS || !validateContact(contactStep)) {
           e.stopImmediatePropagation();
           e.preventDefault();
           return;
@@ -439,6 +495,14 @@ export function initStepper(doc = document) {
         showFinal("loading");
       });
     }
+    const onEdit = (e) => {
+      const key = e.target.getAttribute?.("data-input");
+      if (!key || !contactStep.querySelector("[start-field-error]")) return;
+      markInvalid(e.target, false);
+      clearFieldErrors(contactStep, key);
+    };
+    contactStep.addEventListener("input", onEdit);
+    contactStep.addEventListener("change", onEdit);
   }
 
   // estimate-first: email step -> next step (lead.js sends on the same click)
@@ -505,9 +569,13 @@ export function initStepper(doc = document) {
   const restart = $("[start-restart]");
   if (restart) restart.addEventListener("click", () => setStep(0));
 
+  // "Try again" on the failure screen -> the step whose button asks for the estimate
+  const retry = $("[start-retry]");
+  if (retry) retry.addEventListener("click", () => setStep(contactIdx >= 0 ? contactIdx : addressIdx));
+
   doc
     .querySelectorAll(
-      "[start-start-button], [start-next], [start-step-back], [start-ready-button], [start-restart], " +
+      "[start-start-button], [start-next], [start-step-back], [start-ready-button], [start-restart], [start-retry], " +
         "[start-email-button], [start-call-button], [start-decline], [start-skip]"
     )
     .forEach(keyboardButton);

@@ -7,13 +7,15 @@
 [start-frame]:not(.is-active),
 [start-loading]:not(.is-active),
 [start-result]:not(.is-active),
-[start-noresults]:not(.is-active) {
+[start-noresults]:not(.is-active),
+[start-failed]:not(.is-active) {
   display: none !important;
 }
 [start-frame].is-active,
 [start-loading].is-active,
 [start-result].is-active,
-[start-noresults].is-active {
+[start-noresults].is-active,
+[start-failed].is-active {
   animation: est-screen-in 0.4s ease both;
 }
 
@@ -75,6 +77,7 @@
   [start-loading].is-active,
   [start-result].is-active,
   [start-noresults].is-active,
+  [start-failed].is-active,
   [start-step].is-active,
   [start-photo].is-active {
     animation: none;
